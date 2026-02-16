@@ -1,0 +1,9 @@
+[package]
+name = "polaris-polarization"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+polaris-core = { path = "../polaris-core" }
+thiserror = "2"
+log = "0.4"

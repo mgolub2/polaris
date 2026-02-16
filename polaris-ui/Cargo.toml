@@ -1,0 +1,11 @@
+[package]
+name = "polaris-ui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+polaris-core = { path = "../polaris-core" }
+polaris-polarization = { path = "../polaris-polarization" }
+eframe = "0.31"
+log = "0.4"
+env_logger = "0.11"

@@ -1,0 +1,10 @@
+[workspace]
+members = [
+    "polaris-core",
+    "polaris-polarization",
+    "polaris-ui",
+]
+resolver = "2"
+
+[profile.dev]
+opt-level = 1
