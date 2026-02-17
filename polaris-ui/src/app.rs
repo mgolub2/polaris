@@ -1,7 +1,8 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::capture;
 use crate::connection::ConnectionPanel;
 use crate::controls::ControlsPanel;
 use crate::pipeline::FramePipeline;
@@ -18,8 +19,15 @@ pub struct PolarisApp {
     frame_count: u64,
     fps_timer: Instant,
 
+    // Frame metadata (from latest processed frame)
+    last_source_width: u32,
+    last_source_height: u32,
+    last_pixel_format_name: &'static str,
+    last_frame_id: u64,
+
     // UI state
     show_sidebar: bool,
+    capture_flash: Option<Instant>,
 }
 
 impl PolarisApp {
@@ -49,7 +57,12 @@ impl PolarisApp {
             fps: 0.0,
             frame_count: 0,
             fps_timer: Instant::now(),
+            last_source_width: 0,
+            last_source_height: 0,
+            last_pixel_format_name: "",
+            last_frame_id: 0,
             show_sidebar: true,
+            capture_flash: None,
         }
     }
 }
@@ -80,20 +93,55 @@ impl eframe::App for PolarisApp {
             self.fps_timer = Instant::now();
         }
 
-        // Upload pre-rendered RGB to texture (cheap — no processing)
+        // Take the latest processed frame (moves pixels out, no clone)
         if got_new {
-            if let Some(p) = &self.pipeline {
-                if let Some(pf) = p.latest_processed() {
-                    self.viewport.update_texture_rgb(ctx, &pf.rgb, pf.width, pf.height);
+            if let Some(p) = &mut self.pipeline {
+                if let Some(pf) = p.take_latest_processed() {
+                    // Store metadata for HUD
+                    self.last_source_width = pf.source_width;
+                    self.last_source_height = pf.source_height;
+                    self.last_pixel_format_name = pf.pixel_format.display_name();
+                    self.last_frame_id = pf.frame_id;
+
+                    // Handle single capture
+                    if let Some(raw_frame) = pf.captured_frame.as_ref() {
+                        capture::save_capture(raw_frame.clone(), &pf.pixels, pf.width, pf.height);
+                        self.capture_flash = Some(Instant::now());
+                    }
+
+                    // Move pixels into viewport texture (zero-copy)
+                    self.viewport.update_texture(ctx, pf.pixels, pf.width, pf.height);
                 }
             }
         }
 
-        // Request continuous repaint while streaming
+        // Keyboard shortcuts
         let is_streaming = self.pipeline.as_ref().is_some_and(|p| p.is_streaming());
         if is_streaming {
-            ctx.request_repaint();
+            ctx.input(|i| {
+                if i.key_pressed(egui::Key::Space) {
+                    if let Some(p) = &self.pipeline {
+                        p.request_capture();
+                    }
+                }
+                if i.key_pressed(egui::Key::R) {
+                    if let Some(p) = &self.pipeline {
+                        if p.is_recording() {
+                            p.stop_recording();
+                        } else {
+                            p.start_recording();
+                        }
+                    }
+                }
+            });
         }
+
+        // Request repaint while streaming (with small delay to avoid 100% CPU spin)
+        if is_streaming {
+            ctx.request_repaint_after(Duration::from_millis(2));
+        }
+
+        let is_recording = self.pipeline.as_ref().is_some_and(|p| p.is_recording());
 
         // --- Floating top HUD bar ---
         egui::TopBottomPanel::top("hud_top")
@@ -132,38 +180,34 @@ impl eframe::App for PolarisApp {
 
                     ui.separator();
 
-                    if is_streaming {
-                        if let Some(p) = &self.pipeline {
-                            if let Some(pf) = p.latest_processed() {
-                                // FPS
-                                ui.label(
-                                    egui::RichText::new(format!("{:.1} fps", self.fps))
-                                        .color(egui::Color32::WHITE)
-                                        .size(14.0),
-                                );
-                                ui.separator();
+                    if is_streaming && self.last_source_width > 0 {
+                        // FPS
+                        ui.label(
+                            egui::RichText::new(format!("{:.1} fps", self.fps))
+                                .color(egui::Color32::WHITE)
+                                .size(14.0),
+                        );
+                        ui.separator();
 
-                                // Resolution + format (source dimensions)
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{}x{} {}",
-                                        pf.source_width,
-                                        pf.source_height,
-                                        pf.pixel_format.display_name()
-                                    ))
-                                    .color(egui::Color32::from_gray(200))
-                                    .size(14.0),
-                                );
-                                ui.separator();
+                        // Resolution + format (source dimensions)
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}x{} {}",
+                                self.last_source_width,
+                                self.last_source_height,
+                                self.last_pixel_format_name,
+                            ))
+                            .color(egui::Color32::from_gray(200))
+                            .size(14.0),
+                        );
+                        ui.separator();
 
-                                // Frame ID
-                                ui.label(
-                                    egui::RichText::new(format!("#{}", pf.frame_id))
-                                        .color(egui::Color32::from_gray(160))
-                                        .size(14.0),
-                                );
-                            }
-                        }
+                        // Frame ID
+                        ui.label(
+                            egui::RichText::new(format!("#{}", self.last_frame_id))
+                                .color(egui::Color32::from_gray(160))
+                                .size(14.0),
+                        );
                     } else if self.pipeline.as_ref().is_some_and(|p| p.is_connected()) {
                         ui.label(
                             egui::RichText::new("CONNECTED")
@@ -178,13 +222,67 @@ impl eframe::App for PolarisApp {
                         );
                     }
 
-                    // View mode on the right
+                    // Right side: capture/record buttons + view mode
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // View mode label
                         ui.label(
                             egui::RichText::new(self.viewport.view_mode.label())
                                 .color(egui::Color32::from_rgb(100, 180, 255))
                                 .size(14.0),
                         );
+
+                        if is_streaming {
+                            ui.separator();
+
+                            // Capture button
+                            let capture_color = if self.capture_flash.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+                                egui::Color32::from_rgb(255, 255, 100)
+                            } else {
+                                egui::Color32::WHITE
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Capture [Space]")
+                                            .color(capture_color)
+                                            .size(12.0),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                if let Some(p) = &self.pipeline {
+                                    p.request_capture();
+                                }
+                            }
+
+                            // REC button
+                            let rec_color = if is_recording {
+                                egui::Color32::from_rgb(255, 60, 60)
+                            } else {
+                                egui::Color32::WHITE
+                            };
+                            let rec_label = if is_recording { "REC [R]" } else { "REC [R]" };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(rec_label)
+                                            .color(rec_color)
+                                            .size(12.0),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                if let Some(p) = &self.pipeline {
+                                    if p.is_recording() {
+                                        p.stop_recording();
+                                    } else {
+                                        p.start_recording();
+                                    }
+                                }
+                            }
+                        }
                     });
                 });
             });

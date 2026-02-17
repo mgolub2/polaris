@@ -116,6 +116,8 @@ impl CameraBackend for MockBackend {
             pixel_format: self.pixel_format,
             width: self.width,
             height: self.height,
+            max_width: 2448,
+            max_height: 2048,
             exposure_range: (100.0, 1_000_000.0),
             gain_range: (0.0, 48.0),
             frame_rate_range: (1.0, 60.0),
@@ -183,6 +185,19 @@ impl CameraBackend for MockBackend {
             return Err(PolarisError::NotConnected);
         }
         self.pixel_format = format;
+        Ok(())
+    }
+
+    fn set_resolution(&mut self, width: u32, height: u32) -> Result<()> {
+        if !self.connected {
+            return Err(PolarisError::NotConnected);
+        }
+        if self.streaming {
+            return Err(PolarisError::Other(
+                "cannot change resolution while streaming".into(),
+            ));
+        }
+        self.set_resolution(width, height);
         Ok(())
     }
 

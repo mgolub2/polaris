@@ -190,9 +190,12 @@ impl Viewport {
         }
     }
 
-    /// Upload a pre-rendered RGB8 buffer as the viewport texture.
-    pub fn update_texture_rgb(&mut self, ctx: &egui::Context, rgb: &[u8], width: u32, height: u32) {
-        let image = egui::ColorImage::from_rgb([width as usize, height as usize], rgb);
+    /// Upload pre-rendered Color32 pixels as the viewport texture (zero-copy move).
+    pub fn update_texture(&mut self, ctx: &egui::Context, pixels: Vec<egui::Color32>, width: u32, height: u32) {
+        let image = egui::ColorImage {
+            size: [width as usize, height as usize],
+            pixels,
+        };
         match &mut self.texture {
             Some(tex) => tex.set(image, egui::TextureOptions::NEAREST),
             None => {

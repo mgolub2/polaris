@@ -173,6 +173,9 @@ impl CameraBackend for AravisBackend {
 
         let available_formats = self.read_available_formats();
 
+        let (_, max_w) = cam.width_bounds().unwrap_or((1, 2448));
+        let (_, max_h) = cam.height_bounds().unwrap_or((1, 2048));
+
         Ok(CameraParams {
             exposure_us: exposure,
             gain_db: gain,
@@ -180,6 +183,8 @@ impl CameraBackend for AravisBackend {
             pixel_format: self.current_format,
             width: width as u32,
             height: height as u32,
+            max_width: max_w as u32,
+            max_height: max_h as u32,
             exposure_range: (exp_min, exp_max),
             gain_range: (gain_min, gain_max),
             frame_rate_range: (fr_min, fr_max),
@@ -216,6 +221,26 @@ impl CameraBackend for AravisBackend {
         cam.set_pixel_format_from_string(fmt_str)
             .map_err(|e| PolarisError::Other(format!("set pixel format to {fmt_str}: {e}")))?;
         self.current_format = format;
+        Ok(())
+    }
+
+    fn set_resolution(&mut self, width: u32, height: u32) -> Result<()> {
+        if self.streaming {
+            return Err(PolarisError::Other(
+                "cannot change resolution while streaming".into(),
+            ));
+        }
+        let cam = self.cam()?;
+        // Round to even for sensor alignment
+        let w = (width & !1) as i32;
+        let h = (height & !1) as i32;
+        let (_, max_w) = cam.width_bounds().unwrap_or((1, 2448));
+        let (_, max_h) = cam.height_bounds().unwrap_or((1, 2048));
+        // Center the ROI
+        let offset_x = (max_w - w) / 2;
+        let offset_y = (max_h - h) / 2;
+        cam.set_region(offset_x, offset_y, w, h)
+            .map_err(|e| PolarisError::Other(format!("set region: {e}")))?;
         Ok(())
     }
 

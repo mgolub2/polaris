@@ -1,9 +1,10 @@
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eframe::egui;
 use polaris_core::backend::{CameraBackend, CameraInfo, CameraParams};
 use polaris_core::error::Result;
 use polaris_core::frame::Frame;
@@ -11,11 +12,12 @@ use polaris_core::pixel_format::PixelFormat;
 use polaris_polarization::extract::PolarizationChannels;
 use polaris_polarization::stokes::StokesResult;
 
+use crate::capture::{self, RecordingMessage};
 use crate::viewport::{render_frame_into, ViewMode};
 
 /// A pre-rendered frame ready for texture upload on the UI thread.
 pub struct ProcessedFrame {
-    pub rgb: Vec<u8>,
+    pub pixels: Vec<egui::Color32>,
     pub width: u32,
     pub height: u32,
     /// Source frame dimensions (before any half-resolution from polarization)
@@ -23,6 +25,18 @@ pub struct ProcessedFrame {
     pub source_height: u32,
     pub pixel_format: PixelFormat,
     pub frame_id: u64,
+    /// If set, the raw frame for single-capture save.
+    pub captured_frame: Option<Frame>,
+}
+
+/// Convert RGB8 slice to Color32 vec, reusing the output allocation.
+fn rgb8_to_color32(rgb: &[u8], out: &mut Vec<egui::Color32>) {
+    let n = rgb.len() / 3;
+    out.clear();
+    out.reserve(n);
+    for chunk in rgb.chunks_exact(3) {
+        out.push(egui::Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
+    }
 }
 
 /// Owns a camera backend and manages the streaming + processing pipeline.
@@ -40,6 +54,11 @@ pub struct FramePipeline {
     cached_params: Option<CameraParams>,
     cached_params_time: Instant,
     frames_received: u64,
+
+    // Capture & recording
+    capture_flag: Arc<AtomicBool>,
+    recording_flag: Arc<AtomicBool>,
+    recording_tx: Option<Sender<RecordingMessage>>,
 }
 
 impl FramePipeline {
@@ -52,6 +71,9 @@ impl FramePipeline {
             cached_params: None,
             cached_params_time: Instant::now(),
             frames_received: 0,
+            capture_flag: Arc::new(AtomicBool::new(false)),
+            recording_flag: Arc::new(AtomicBool::new(false)),
+            recording_tx: None,
         }
     }
 
@@ -114,15 +136,31 @@ impl FramePipeline {
         self.backend.set_pixel_format(format)
     }
 
+    pub fn set_resolution(&mut self, width: u32, height: u32) -> Result<()> {
+        self.invalidate_params_cache();
+        self.backend.set_resolution(width, height)
+    }
+
     pub fn start_streaming(&mut self) -> Result<()> {
         let raw_rx = self.backend.start_streaming()?;
         let (processed_tx, processed_rx) = mpsc::channel();
         let view_mode = Arc::clone(&self.view_mode);
+        let capture_flag = Arc::clone(&self.capture_flag);
+        let recording_flag = Arc::clone(&self.recording_flag);
+
+        // Get current params for recording thread dimensions
+        let params = self.backend.get_params()?;
+        let rec_tx = capture::spawn_recording_thread(
+            params.width,
+            params.height,
+            params.pixel_format,
+        );
+        self.recording_tx = Some(rec_tx.clone());
 
         thread::Builder::new()
             .name("polaris-processor".into())
             .spawn(move || {
-                processing_thread(raw_rx, processed_tx, view_mode);
+                processing_thread(raw_rx, processed_tx, view_mode, capture_flag, recording_flag, rec_tx);
             })
             .expect("failed to spawn processing thread");
 
@@ -133,6 +171,11 @@ impl FramePipeline {
     }
 
     pub fn stop_streaming(&mut self) -> Result<()> {
+        // Stop recording if active
+        self.recording_flag.store(false, Ordering::Relaxed);
+        if let Some(tx) = self.recording_tx.take() {
+            let _ = tx.send(RecordingMessage::Stop);
+        }
         // Stopping the backend drops the raw Sender, which causes the
         // processing thread's recv() to return Err, exiting the thread.
         self.backend.stop_streaming()?;
@@ -164,20 +207,45 @@ impl FramePipeline {
         got_new
     }
 
-    pub fn latest_processed(&self) -> Option<&ProcessedFrame> {
-        self.latest_processed.as_ref()
+    /// Take the latest processed frame, moving pixel data out (no clone).
+    pub fn take_latest_processed(&mut self) -> Option<ProcessedFrame> {
+        self.latest_processed.take()
+    }
+
+
+    /// Request a single-frame capture on the next processed frame.
+    pub fn request_capture(&self) {
+        self.capture_flag.store(true, Ordering::Relaxed);
+    }
+
+    /// Start recording raw frames to disk.
+    pub fn start_recording(&self) {
+        self.recording_flag.store(true, Ordering::Relaxed);
+    }
+
+    /// Stop recording raw frames.
+    pub fn stop_recording(&self) {
+        self.recording_flag.store(false, Ordering::Relaxed);
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording_flag.load(Ordering::Relaxed)
     }
 }
 
-/// Background thread: receives raw frames, renders them, sends processed RGB to the UI.
+/// Background thread: receives raw frames, renders them, sends processed pixels to the UI.
 fn processing_thread(
     raw_rx: Receiver<Frame>,
     processed_tx: mpsc::Sender<ProcessedFrame>,
     view_mode: Arc<AtomicU8>,
+    capture_flag: Arc<AtomicBool>,
+    recording_flag: Arc<AtomicBool>,
+    recording_tx: Sender<RecordingMessage>,
 ) {
     let mut channels = PolarizationChannels::empty();
     let mut stokes = StokesResult::empty();
     let mut rgb_buf = Vec::new();
+    let mut color32_buf: Vec<egui::Color32> = Vec::new();
 
     loop {
         // Block until at least one frame, then drain to latest
@@ -186,6 +254,16 @@ fn processing_thread(
             None => break, // Channel closed, camera stopped
         };
 
+        // Recording: send a clone of the raw frame to the recording thread
+        if recording_flag.load(Ordering::Relaxed) {
+            let _ = recording_tx.send(RecordingMessage::Frame(frame.clone()));
+        }
+
+        // Check capture flag (compare_exchange so only one frame gets captured)
+        let do_capture = capture_flag
+            .compare_exchange(true, false, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok();
+
         let mode = ViewMode::from_u8(view_mode.load(Ordering::Relaxed));
 
         let (w, h) = match render_frame_into(&frame, mode, &mut channels, &mut stokes, &mut rgb_buf) {
@@ -193,20 +271,27 @@ fn processing_thread(
             None => continue, // Render failed, skip frame
         };
 
+        // Convert RGB8 → Color32 on this worker thread
+        rgb8_to_color32(&rgb_buf, &mut color32_buf);
+
         let processed = ProcessedFrame {
-            rgb: std::mem::take(&mut rgb_buf),
+            pixels: std::mem::take(&mut color32_buf),
             width: w,
             height: h,
             source_width: frame.width,
             source_height: frame.height,
             pixel_format: frame.pixel_format,
             frame_id: frame.frame_id,
+            captured_frame: if do_capture { Some(frame) } else { None },
         };
 
         if processed_tx.send(processed).is_err() {
             break; // UI side dropped the receiver
         }
     }
+
+    // Signal recording thread to stop when processing thread exits
+    let _ = recording_tx.send(RecordingMessage::Stop);
 }
 
 /// Block on the first frame, then drain any queued frames to get the latest.

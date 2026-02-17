@@ -1,4 +1,5 @@
 mod app;
+mod capture;
 mod connection;
 mod controls;
 mod pipeline;

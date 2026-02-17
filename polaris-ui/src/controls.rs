@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use polaris_core::backend::CameraParams;
+use polaris_core::backend::{CameraParams, RESOLUTION_PRESETS};
 use polaris_core::pixel_format::PixelFormat;
 
 use crate::pipeline::FramePipeline;
@@ -10,6 +10,7 @@ pub struct ControlsPanel {
     pub gain_db: f64,
     pub frame_rate: f64,
     pub selected_format: PixelFormat,
+    pub selected_resolution: (u32, u32),
     params_loaded: bool,
 }
 
@@ -20,6 +21,7 @@ impl ControlsPanel {
             gain_db: 0.0,
             frame_rate: 30.0,
             selected_format: PixelFormat::PolarizedMono8,
+            selected_resolution: (2448, 2048),
             params_loaded: false,
         }
     }
@@ -29,6 +31,7 @@ impl ControlsPanel {
         self.gain_db = params.gain_db;
         self.frame_rate = params.frame_rate;
         self.selected_format = params.pixel_format;
+        self.selected_resolution = (params.width, params.height);
         self.params_loaded = true;
     }
 
@@ -119,6 +122,35 @@ impl ControlsPanel {
                     });
             });
         });
-    }
 
+        ui.add_space(4.0);
+
+        // Resolution combo
+        let current_label = RESOLUTION_PRESETS
+            .iter()
+            .find(|(w, h, _)| *w == self.selected_resolution.0 && *h == self.selected_resolution.1)
+            .map(|(_, _, label)| *label)
+            .unwrap_or("Custom");
+        ui.horizontal(|ui| {
+            ui.label("Resolution:");
+            ui.add_enabled_ui(!is_streaming, |ui| {
+                egui::ComboBox::from_id_salt("resolution")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for &(w, h, label) in RESOLUTION_PRESETS {
+                            if ui
+                                .selectable_value(
+                                    &mut self.selected_resolution,
+                                    (w, h),
+                                    label,
+                                )
+                                .changed()
+                            {
+                                let _ = p.set_resolution(w, h);
+                            }
+                        }
+                    });
+            });
+        });
+    }
 }

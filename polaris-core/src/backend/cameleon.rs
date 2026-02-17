@@ -52,6 +52,10 @@ impl CameraBackend for CameleonBackend {
         Err(PolarisError::BackendNotAvailable("cameleon".into()))
     }
 
+    fn set_resolution(&mut self, _width: u32, _height: u32) -> Result<()> {
+        Err(PolarisError::BackendNotAvailable("cameleon".into()))
+    }
+
     fn start_streaming(&mut self) -> Result<std::sync::mpsc::Receiver<Frame>> {
         Err(PolarisError::BackendNotAvailable("cameleon".into()))
     }
