@@ -3,6 +3,11 @@ name = "polaris-core"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["aravis-backend"]
+aravis-backend = ["aravis"]
+
 [dependencies]
 thiserror = "2"
 log = "0.4"
+aravis = { version = "0.11", optional = true, default-features = false }

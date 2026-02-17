@@ -80,15 +80,23 @@ impl Viewport {
         if let Some(tex) = &self.texture {
             let available = ui.available_size();
             let tex_size = tex.size_vec2();
-            // Fit to available space while maintaining aspect ratio
-            let scale = (available.x / tex_size.x).min(available.y / tex_size.y).min(1.0);
+            // Fill available space while maintaining aspect ratio (allows upscaling)
+            let scale = (available.x / tex_size.x).min(available.y / tex_size.y);
             let display_size = tex_size * scale;
-            ui.centered_and_justified(|ui| {
+            // Center the image
+            let pad = (available - display_size) * 0.5;
+            let min = ui.min_rect().min + egui::vec2(pad.x, pad.y);
+            let rect = egui::Rect::from_min_size(min, display_size);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
                 ui.image(egui::load::SizedTexture::new(tex.id(), display_size));
             });
         } else {
             ui.centered_and_justified(|ui| {
-                ui.label("No image — connect and start streaming");
+                ui.label(
+                    egui::RichText::new("No image — connect and start streaming")
+                        .color(egui::Color32::from_gray(80))
+                        .size(16.0),
+                );
             });
         }
     }

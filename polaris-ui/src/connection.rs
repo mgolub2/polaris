@@ -8,14 +8,14 @@ use crate::pipeline::FramePipeline;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Mock,
-    Cameleon,
+    Aravis,
 }
 
 impl BackendKind {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Mock => "Mock (Simulated)",
-            Self::Cameleon => "Cameleon (GigE)",
+            Self::Aravis => "Aravis (GigE)",
         }
     }
 }
@@ -30,7 +30,7 @@ pub struct ConnectionPanel {
 impl ConnectionPanel {
     pub fn new() -> Self {
         Self {
-            selected_backend: BackendKind::Mock,
+            selected_backend: BackendKind::Aravis,
             cameras: Vec::new(),
             selected_camera_idx: 0,
             status_msg: "Disconnected".into(),
@@ -49,13 +49,13 @@ impl ConnectionPanel {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut self.selected_backend,
-                        BackendKind::Mock,
-                        BackendKind::Mock.label(),
+                        BackendKind::Aravis,
+                        BackendKind::Aravis.label(),
                     );
                     ui.selectable_value(
                         &mut self.selected_backend,
-                        BackendKind::Cameleon,
-                        BackendKind::Cameleon.label(),
+                        BackendKind::Mock,
+                        BackendKind::Mock.label(),
                     );
                 });
         });
@@ -149,13 +149,15 @@ impl ConnectionPanel {
     fn enumerate_cameras(&mut self, pipeline: &mut Option<FramePipeline>) {
         let backend: Box<dyn polaris_core::backend::CameraBackend> = match self.selected_backend {
             BackendKind::Mock => Box::new(MockBackend::new()),
-            BackendKind::Cameleon => {
-                match polaris_core::backend::cameleon::CameleonBackend::new() {
-                    Ok(b) => Box::new(b),
-                    Err(e) => {
-                        self.status_msg = format!("Error: {e}");
-                        return;
-                    }
+            BackendKind::Aravis => {
+                #[cfg(feature = "aravis-backend")]
+                {
+                    Box::new(polaris_core::backend::aravis::AravisBackend::new())
+                }
+                #[cfg(not(feature = "aravis-backend"))]
+                {
+                    self.status_msg = "Aravis backend not compiled in".into();
+                    return;
                 }
             }
         };

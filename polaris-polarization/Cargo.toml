@@ -3,6 +3,10 @@ name = "polaris-polarization"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["aravis-backend"]
+aravis-backend = ["polaris-core/aravis-backend"]
+
 [dependencies]
 polaris-core = { path = "../polaris-core" }
 thiserror = "2"

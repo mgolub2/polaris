@@ -1,3 +1,5 @@
+#[cfg(feature = "aravis-backend")]
+pub mod aravis;
 pub mod cameleon;
 pub mod mock;
 
