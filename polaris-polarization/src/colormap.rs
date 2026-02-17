@@ -26,47 +26,73 @@ pub fn intensity_to_rgb(intensity: f32, max_intensity: f32) -> (u8, u8, u8) {
 
 /// Render an AoLP map to an RGB8 buffer, modulated by DoLP for saturation.
 pub fn aolp_map_to_rgb8(aolp: &[f32], dolp: &[f32], width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    aolp_map_to_rgb8_into(aolp, dolp, width, height, &mut out);
+    out
+}
+
+/// Like `aolp_map_to_rgb8`, but reuses the output buffer.
+pub fn aolp_map_to_rgb8_into(aolp: &[f32], dolp: &[f32], width: u32, height: u32, out: &mut Vec<u8>) {
     let n = (width * height) as usize;
-    let mut rgb = Vec::with_capacity(n * 3);
+    out.clear();
+    out.reserve(n * 3);
     for i in 0..n {
         let (r, g, b) = aolp_to_rgb(aolp[i], dolp[i]);
-        rgb.push(r);
-        rgb.push(g);
-        rgb.push(b);
+        out.push(r);
+        out.push(g);
+        out.push(b);
     }
-    rgb
 }
 
 /// Render a DoLP map to an RGB8 buffer.
 pub fn dolp_map_to_rgb8(dolp: &[f32], width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    dolp_map_to_rgb8_into(dolp, width, height, &mut out);
+    out
+}
+
+/// Like `dolp_map_to_rgb8`, but reuses the output buffer.
+pub fn dolp_map_to_rgb8_into(dolp: &[f32], width: u32, height: u32, out: &mut Vec<u8>) {
     let n = (width * height) as usize;
-    let mut rgb = Vec::with_capacity(n * 3);
+    out.clear();
+    out.reserve(n * 3);
     for i in 0..n {
         let (r, g, b) = dolp_to_rgb(dolp[i]);
-        rgb.push(r);
-        rgb.push(g);
-        rgb.push(b);
+        out.push(r);
+        out.push(g);
+        out.push(b);
     }
-    rgb
 }
 
 /// Render an intensity (S0) map to an auto-scaled RGB8 buffer.
 pub fn intensity_map_to_rgb8(s0: &[f32], width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    intensity_map_to_rgb8_into(s0, width, height, &mut out);
+    out
+}
+
+/// Like `intensity_map_to_rgb8`, but reuses the output buffer.
+pub fn intensity_map_to_rgb8_into(s0: &[f32], width: u32, height: u32, out: &mut Vec<u8>) {
     let n = (width * height) as usize;
     let max_val = s0.iter().cloned().fold(0.0f32, f32::max);
-    let mut rgb = Vec::with_capacity(n * 3);
+    out.clear();
+    out.reserve(n * 3);
     for i in 0..n {
         let (r, g, b) = intensity_to_rgb(s0[i], max_val);
-        rgb.push(r);
-        rgb.push(g);
-        rgb.push(b);
+        out.push(r);
+        out.push(g);
+        out.push(b);
     }
-    rgb
 }
 
 /// Render a single polarization channel to an auto-scaled RGB8 buffer.
 pub fn channel_to_rgb8(channel: &[f32], width: u32, height: u32) -> Vec<u8> {
     intensity_map_to_rgb8(channel, width, height)
+}
+
+/// Like `channel_to_rgb8`, but reuses the output buffer.
+pub fn channel_to_rgb8_into(channel: &[f32], width: u32, height: u32, out: &mut Vec<u8>) {
+    intensity_map_to_rgb8_into(channel, width, height, out);
 }
 
 /// HSV to RGB conversion. H in [0, 360), S and V in [0, 1].

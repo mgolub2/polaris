@@ -2,6 +2,27 @@ use crate::error::Result;
 use crate::frame::Frame;
 use crate::pixel_format::PixelFormat;
 
+/// Like `frame_to_rgb8`, but reuses the output buffer to avoid allocation.
+/// Returns (output_width, output_height).
+pub fn frame_to_rgb8_into(frame: &Frame, out: &mut Vec<u8>) -> Result<(u32, u32)> {
+    match frame.pixel_format {
+        PixelFormat::Mono8 => {
+            mono8_to_rgb8_into(&frame.data, frame.width, frame.height, out);
+            Ok((frame.width, frame.height))
+        }
+        PixelFormat::PolarizedMono8 => {
+            polarized8_to_intensity_rgb8_into(&frame.data, frame.width, frame.height, out);
+            Ok((frame.width / 2, frame.height / 2))
+        }
+        _ => {
+            // Fallback for less common formats: allocate and swap
+            let (rgb, w, h) = frame_to_rgb8(frame)?;
+            *out = rgb;
+            Ok((w, h))
+        }
+    }
+}
+
 /// Convert any supported frame to an RGB8 buffer suitable for display.
 /// Returns (rgb_data, width, height).
 pub fn frame_to_rgb8(frame: &Frame) -> Result<(Vec<u8>, u32, u32)> {
@@ -25,14 +46,20 @@ pub fn frame_to_rgb8(frame: &Frame) -> Result<(Vec<u8>, u32, u32)> {
 }
 
 fn mono8_to_rgb8(data: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let mut out = Vec::new();
+    mono8_to_rgb8_into(data, width, height, &mut out);
+    (out, width, height)
+}
+
+fn mono8_to_rgb8_into(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let npix = (width * height) as usize;
-    let mut rgb = Vec::with_capacity(npix * 3);
+    out.clear();
+    out.reserve(npix * 3);
     for &v in &data[..npix] {
-        rgb.push(v);
-        rgb.push(v);
-        rgb.push(v);
+        out.push(v);
+        out.push(v);
+        out.push(v);
     }
-    (rgb, width, height)
 }
 
 fn mono16_to_rgb8(data: &[u8], width: u32, height: u32, max_val: u16) -> (Vec<u8>, u32, u32) {
@@ -147,11 +174,19 @@ fn bayer_rg16_to_rgb8(data: &[u8], width: u32, height: u32, max_val: u16) -> (Ve
 
 /// Polarized quad-Bayer 8-bit -> intensity (S0) as RGB8 grayscale.
 fn polarized8_to_intensity_rgb8(data: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
-    // Average each 2x2 superpixel -> half-resolution intensity image
+    let mut out = Vec::new();
+    polarized8_to_intensity_rgb8_into(data, width, height, &mut out);
+    let hw = width as usize / 2;
+    let hh = height as usize / 2;
+    (out, hw as u32, hh as u32)
+}
+
+fn polarized8_to_intensity_rgb8_into(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let hw = width as usize / 2;
     let hh = height as usize / 2;
     let w = width as usize;
-    let mut rgb = Vec::with_capacity(hw * hh * 3);
+    out.clear();
+    out.reserve(hw * hh * 3);
 
     for sy in 0..hh {
         for sx in 0..hw {
@@ -161,14 +196,12 @@ fn polarized8_to_intensity_rgb8(data: &[u8], width: u32, height: u32) -> (Vec<u8
             let p10 = data[y * w + x + 1] as u32;
             let p01 = data[(y + 1) * w + x] as u32;
             let p11 = data[(y + 1) * w + x + 1] as u32;
-            // S0 = (I_0 + I_45 + I_90 + I_135) / 2, but for display just average
             let avg = ((p00 + p10 + p01 + p11) / 4) as u8;
-            rgb.push(avg);
-            rgb.push(avg);
-            rgb.push(avg);
+            out.push(avg);
+            out.push(avg);
+            out.push(avg);
         }
     }
-    (rgb, hw as u32, hh as u32)
 }
 
 /// Polarized quad-Bayer 16-bit -> intensity (S0) as RGB8 grayscale.

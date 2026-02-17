@@ -13,6 +13,20 @@ pub struct PolarizationChannels {
     pub height: u32,
 }
 
+impl PolarizationChannels {
+    /// Create an empty channels struct for use with `extract_channels_into`.
+    pub fn empty() -> Self {
+        Self {
+            i_0: Vec::new(),
+            i_45: Vec::new(),
+            i_90: Vec::new(),
+            i_135: Vec::new(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
 /// Extract four polarization channels from a quad-Bayer polarization frame.
 ///
 /// IMX250MZR superpixel layout:
@@ -76,6 +90,61 @@ pub fn extract_channels(frame: &Frame) -> Result<PolarizationChannels> {
         width: hw as u32,
         height: hh as u32,
     })
+}
+
+/// Like `extract_channels`, but reuses the buffers in `out` to avoid allocation.
+pub fn extract_channels_into(frame: &Frame, out: &mut PolarizationChannels) -> Result<()> {
+    if !frame.pixel_format.is_polarized() {
+        return Err(PolarisError::UnsupportedPixelFormat(frame.pixel_format));
+    }
+    if frame.width % 2 != 0 || frame.height % 2 != 0 {
+        return Err(PolarisError::InvalidDimensions {
+            width: frame.width,
+            height: frame.height,
+        });
+    }
+
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let hw = w / 2;
+    let hh = h / 2;
+    let max_val = frame.pixel_format.max_value() as f32;
+
+    out.width = hw as u32;
+    out.height = hh as u32;
+    out.i_0.clear();
+    out.i_45.clear();
+    out.i_90.clear();
+    out.i_135.clear();
+    let npix = hw * hh;
+    out.i_0.reserve(npix);
+    out.i_45.reserve(npix);
+    out.i_90.reserve(npix);
+    out.i_135.reserve(npix);
+
+    let sample = |x: usize, y: usize| -> f32 {
+        match frame.pixel_format.bytes_per_pixel() {
+            1 => frame.data[y * w + x] as f32 / max_val,
+            2 => {
+                let idx = (y * w + x) * 2;
+                u16::from_le_bytes([frame.data[idx], frame.data[idx + 1]]) as f32 / max_val
+            }
+            _ => 0.0,
+        }
+    };
+
+    for sy in 0..hh {
+        for sx in 0..hw {
+            let x = sx * 2;
+            let y = sy * 2;
+            out.i_90.push(sample(x, y));
+            out.i_45.push(sample(x + 1, y));
+            out.i_135.push(sample(x, y + 1));
+            out.i_0.push(sample(x + 1, y + 1));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

@@ -56,7 +56,12 @@ impl PolarisApp {
 
 impl eframe::App for PolarisApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Poll for new frames
+        // Sync view mode to processing thread (cheap AtomicU8 store)
+        if let Some(p) = &self.pipeline {
+            p.set_view_mode(self.viewport.view_mode);
+        }
+
+        // Poll for new processed frames
         let got_new = if let Some(p) = &mut self.pipeline {
             p.poll()
         } else {
@@ -75,11 +80,11 @@ impl eframe::App for PolarisApp {
             self.fps_timer = Instant::now();
         }
 
-        // Update viewport texture
+        // Upload pre-rendered RGB to texture (cheap — no processing)
         if got_new {
             if let Some(p) = &self.pipeline {
-                if let Some(frame) = p.latest_frame() {
-                    self.viewport.update_texture(ctx, frame);
+                if let Some(pf) = p.latest_processed() {
+                    self.viewport.update_texture_rgb(ctx, &pf.rgb, pf.width, pf.height);
                 }
             }
         }
@@ -129,7 +134,7 @@ impl eframe::App for PolarisApp {
 
                     if is_streaming {
                         if let Some(p) = &self.pipeline {
-                            if let Some(frame) = p.latest_frame() {
+                            if let Some(pf) = p.latest_processed() {
                                 // FPS
                                 ui.label(
                                     egui::RichText::new(format!("{:.1} fps", self.fps))
@@ -138,13 +143,13 @@ impl eframe::App for PolarisApp {
                                 );
                                 ui.separator();
 
-                                // Resolution + format
+                                // Resolution + format (source dimensions)
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "{}x{} {}",
-                                        frame.width,
-                                        frame.height,
-                                        frame.pixel_format.display_name()
+                                        pf.source_width,
+                                        pf.source_height,
+                                        pf.pixel_format.display_name()
                                     ))
                                     .color(egui::Color32::from_gray(200))
                                     .size(14.0),
@@ -153,7 +158,7 @@ impl eframe::App for PolarisApp {
 
                                 // Frame ID
                                 ui.label(
-                                    egui::RichText::new(format!("#{}", frame.frame_id))
+                                    egui::RichText::new(format!("#{}", pf.frame_id))
                                         .color(egui::Color32::from_gray(160))
                                         .size(14.0),
                                 );
@@ -193,7 +198,7 @@ impl eframe::App for PolarisApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(p) = &self.pipeline {
+                    if let Some(p) = &mut self.pipeline {
                         if let Ok(params) = p.get_params() {
                             // Exposure
                             let exp_text = if params.exposure_us >= 1000.0 {

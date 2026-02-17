@@ -17,6 +17,21 @@ pub struct StokesResult {
     pub height: u32,
 }
 
+impl StokesResult {
+    /// Create an empty result struct for use with `compute_stokes_into`.
+    pub fn empty() -> Self {
+        Self {
+            s0: Vec::new(),
+            s1: Vec::new(),
+            s2: Vec::new(),
+            aolp: Vec::new(),
+            dolp: Vec::new(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
 /// Compute Stokes parameters from extracted polarization channels.
 pub fn compute_stokes(channels: &PolarizationChannels) -> StokesResult {
     let n = channels.i_0.len();
@@ -67,6 +82,55 @@ pub fn compute_stokes(channels: &PolarizationChannels) -> StokesResult {
         dolp,
         width: channels.width,
         height: channels.height,
+    }
+}
+
+/// Like `compute_stokes`, but reuses the buffers in `out` to avoid allocation.
+pub fn compute_stokes_into(channels: &PolarizationChannels, out: &mut StokesResult) {
+    let n = channels.i_0.len();
+    out.width = channels.width;
+    out.height = channels.height;
+    out.s0.clear();
+    out.s1.clear();
+    out.s2.clear();
+    out.aolp.clear();
+    out.dolp.clear();
+    out.s0.reserve(n);
+    out.s1.reserve(n);
+    out.s2.reserve(n);
+    out.aolp.reserve(n);
+    out.dolp.reserve(n);
+
+    for i in 0..n {
+        let i0 = channels.i_0[i];
+        let i45 = channels.i_45[i];
+        let i90 = channels.i_90[i];
+        let i135 = channels.i_135[i];
+
+        let s0_val = (i0 + i45 + i90 + i135) / 2.0;
+        let s1_val = i0 - i90;
+        let s2_val = i45 - i135;
+
+        let aolp_val = {
+            let a = 0.5 * s2_val.atan2(s1_val);
+            if a < 0.0 {
+                a + std::f32::consts::PI
+            } else {
+                a
+            }
+        };
+
+        let dolp_val = if s0_val > 1e-6 {
+            ((s1_val * s1_val + s2_val * s2_val).sqrt() / s0_val).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        out.s0.push(s0_val);
+        out.s1.push(s1_val);
+        out.s2.push(s2_val);
+        out.aolp.push(aolp_val);
+        out.dolp.push(dolp_val);
     }
 }
 
