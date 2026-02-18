@@ -122,9 +122,19 @@ impl CameraBackend for AravisBackend {
         let camera = aravis::Camera::new(Some(camera_id))
             .map_err(|e| PolarisError::Other(format!("connect to {camera_id}: {e}")))?;
 
-        // Auto-negotiate GigE packet size for best throughput
-        if let Err(e) = camera.gv_auto_packet_size() {
-            log::warn!("Failed to auto-negotiate packet size: {e}");
+        // Auto-negotiate GigE packet size for best throughput.
+        // Note: gv_auto_packet_size can fail on some network configurations
+        // (e.g. cross-subnet) without affecting basic operation.  If it fails,
+        // we fall back to setting a safe default packet size manually.
+        match camera.gv_auto_packet_size() {
+            Ok(()) => {}
+            Err(e) => {
+                log::warn!("Failed to auto-negotiate packet size: {e}");
+                // Use a safe 1500-byte packet size (standard Ethernet MTU)
+                if let Err(e2) = camera.gv_set_packet_size(1500) {
+                    log::warn!("Failed to set fallback packet size: {e2}");
+                }
+            }
         }
 
         self.camera = Some(camera);
