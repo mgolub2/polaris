@@ -2,6 +2,8 @@ pub mod buffers;
 pub mod kernels;
 pub mod processor;
 
+pub use processor::{CudaProcessor, GpuViewMode, ProcessResult};
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]
