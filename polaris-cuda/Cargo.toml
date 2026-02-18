@@ -5,6 +5,6 @@ edition = "2021"
 
 [dependencies]
 polaris-core = { path = "../polaris-core", default-features = false }
-cudarc = { version = "0.16", features = ["cuda-12060", "nvrtc"] }
+cudarc = { version = "0.16", features = ["cuda-12050", "nvrtc"] }
 log = "0.4"
 thiserror = "2"
