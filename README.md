@@ -1,147 +1,239 @@
 # Polaris
 
-Rust library and live-view application for polarization camera control, targeting the **Lucid Vision Phoenix 5.0 MP Polarized camera** (Sony IMX250MZR sensor, 2448x2048, quad-Bayer polarization filter array with 0/45/90/135 degree filters).
+Real-time polarization camera control and visualization for the **Lucid Vision Phoenix 5.0 MP** (Sony IMX250MZR sensor, 2448x2048). Targets NVIDIA Jetson Orin Nano with GPU-accelerated processing via CUDA, and includes a touch-friendly egui/eframe live-view application with a Hasselblad-inspired dark UI.
 
-The project uses a trait-based camera abstraction with a **mock backend** that generates realistic synthetic polarization frames, enabling full pipeline development and UI testing without physical hardware.
-
-## Workspace layout
+## Architecture
 
 ```
-polaris/
-├── polaris-core/             Camera abstraction and image processing
-│   └── src/
-│       ├── error.rs          PolarisError enum
-│       ├── pixel_format.rs   Mono8/12/16, RGB8, BayerRG8/12/16, PolarizedMono8/12/16
-│       ├── frame.rs          Frame struct (data, dimensions, format, timestamp)
-│       ├── convert.rs        frame_to_rgb8() — mono, Bayer demosaic, polarized intensity
-│       └── backend/
-│           ├── mod.rs         CameraBackend trait, CameraInfo, CameraParams
-│           ├── mock.rs        MockBackend with 5 test patterns and threaded streaming
-│           └── cameleon.rs    Stub for future cameleon-rs GigE Vision support
-├── polaris-polarization/     Polarization-specific processing
-│   └── src/
-│       ├── extract.rs        Quad-Bayer demux → four angle images (half resolution)
-│       ├── stokes.rs         Stokes parameters: S0, S1, S2, AoLP, DoLP
-│       └── colormap.rs       AoLP → HSV color wheel, DoLP → grayscale
-└── polaris-ui/               egui/eframe live-view application
-    └── src/
-        ├── main.rs           Entry point
-        ├── app.rs            Top-level layout, FPS counter, dark theme
-        ├── viewport.rs       9 view modes with GPU texture updates
-        ├── controls.rs       Exposure, gain, frame rate sliders; pixel format selector
-        ├── connection.rs     Backend selector, enumerate/connect/stream controls
-        └── pipeline.rs       Owns backend + mpsc receiver, drains to latest frame
+                        ┌──────────────────────┐
+                        │     polaris-ui        │  egui/eframe application
+                        │  (touch gestures,     │  with GPU texture upload
+                        │   HUD, drawer panel)  │
+                        └──────┬───────┬────────┘
+                               │       │
+                    ┌──────────┘       └──────────┐
+                    ▼                              ▼
+        ┌───────────────────┐          ┌─────────────────────┐
+        │  polaris-cuda     │          │ polaris-polarization │
+        │  (NVRTC kernels,  │          │ (CPU fallback:       │
+        │   ring buffer,    │          │  extract, stokes,    │
+        │   double-buffered │          │  colormap)           │
+        │   RGBA output)    │          └──────────┬───────────┘
+        └───────────┬───────┘                     │
+                    │                              │
+                    └──────────┬───────────────────┘
+                               ▼
+                    ┌──────────────────────┐
+                    │    polaris-core       │
+                    │  (CameraBackend      │
+                    │   trait, Frame,       │
+                    │   PixelFormat,        │
+                    │   aravis + mock       │
+                    │   backends)           │
+                    └──────────────────────┘
 ```
 
-## Requirements
+The UI spawns a background **processing thread** that receives raw frames from the camera backend via `mpsc::channel`. On Jetson, frames are uploaded to the GPU ring buffer and processed by CUDA kernels; on systems without CUDA, it falls back to the CPU polarization pipeline. The UI thread only handles texture upload and rendering.
 
-- Rust 1.75+ (2021 edition)
-- Linux with X11 or Wayland (for the UI; core and polarization crates are platform-independent)
+## Workspace crates
 
-## Quick start
+### polaris-core
 
-```bash
-# Run the live-view UI with the mock camera
-cargo run -p polaris-ui
+Camera abstraction layer with a trait-based backend system.
 
-# Run all tests
-cargo test --workspace
+| Module | Purpose |
+|--------|---------|
+| `backend/mod.rs` | `CameraBackend` trait: enumerate, connect, stream, control exposure/gain/fps/format/resolution |
+| `backend/aravis.rs` | GigE Vision backend using aravis (libaravis-0.8). Handles GVCP discovery, packet size negotiation, threaded frame acquisition |
+| `backend/mock.rs` | Mock backend with 5 synthetic test patterns for development without hardware |
+| `frame.rs` | `Frame` struct: raw bytes + width/height/pixel format/timestamp/frame ID |
+| `pixel_format.rs` | 10 pixel formats: Mono8/12/16, PolarizedMono8/12/16, RGB8, BayerRG8/12/16 |
+| `convert.rs` | Basic frame-to-RGB8 conversion (mono normalization, Bayer demosaic, polarized intensity) |
+
+### polaris-polarization
+
+CPU-side polarization math implementing the Stokes parameter pipeline.
+
+| Module | Purpose |
+|--------|---------|
+| `extract.rs` | Quad-Bayer demux using IMX250MZR superpixel layout into four half-resolution float channels |
+| `stokes.rs` | Stokes parameter computation: S0, S1, S2, AoLP, DoLP |
+| `colormap.rs` | AoLP to HSV color wheel, DoLP to grayscale, auto-scaled intensity |
+
+### polaris-cuda
+
+GPU-accelerated processing pipeline targeting Jetson Orin Nano (sm_87).
+
+| Module | Purpose |
+|--------|---------|
+| `kernels.rs` | CUDA C source compiled at runtime via NVRTC. 6 kernels for polarization, quad-view, and mono formats |
+| `processor.rs` | `CudaProcessor`: orchestrates upload, kernel dispatch, synchronization, and readback |
+| `buffers.rs` | `GpuRingBuffer` (4-slot, 64-byte aligned pitch) + `OutputBuffer` (double-buffered RGBA) |
+
+### polaris-ui
+
+Touch-friendly egui/eframe application with Hasselblad-inspired dark theme.
+
+| Module | Purpose |
+|--------|---------|
+| `app.rs` | Main app: HUD bars, drawer panel, keyboard/gesture dispatch, FPS counter |
+| `pipeline.rs` | `FramePipeline`: owns backend + processing thread, CUDA-first with CPU fallback |
+| `viewport.rs` | 9 view modes, GPU texture management, zoom/pan rendering |
+| `gestures.rs` | Touch gesture state machine: tap, swipe, long-press, pinch-zoom, pan, drawer open/close |
+| `controls.rs` | Exposure, gain, frame rate sliders; pixel format and resolution selectors |
+| `connection.rs` | Backend selector, camera enumeration, connect/disconnect/stream controls |
+| `capture.rs` | Single-frame PNG capture (Space key / long-press) and TIFF sequence recording (R key) |
+
+## Algorithms
+
+### Polarization pipeline
+
+The Sony IMX250MZR sensor has a quad-Bayer polarization filter array where each 2x2 superpixel contains four wire-grid polarizers at 0, 45, 90, and 135 degrees:
+
+```
+┌────────┬────────┐
+│ 90 deg │ 45 deg │
+├────────┼────────┤
+│135 deg │  0 deg │
+└────────┴────────┘
 ```
 
-### Using the UI
+**Stokes parameters** are computed per superpixel from the four intensity measurements (I_0, I_45, I_90, I_135):
 
-1. Click **Enumerate Cameras** in the left sidebar (Mock backend is selected by default).
-2. Select the discovered camera and click **Connect**.
-3. Click **Start Stream** to begin receiving frames.
-4. Use the **View Mode** radio buttons to switch between visualization modes.
-5. Adjust **Exposure**, **Gain**, and **Frame Rate** sliders while streaming.
+- **S0** = (I_0 + I_45 + I_90 + I_135) / 2 — total intensity
+- **S1** = I_0 - I_90 — horizontal vs vertical polarization preference
+- **S2** = I_45 - I_135 — diagonal polarization preference
+- **AoLP** = 0.5 * atan2(S2, S1), wrapped to [0, pi) — angle of linear polarization
+- **DoLP** = sqrt(S1^2 + S2^2) / S0, clamped to [0, 1] — degree of linear polarization (0 = unpolarized, 1 = fully polarized)
+
+**Colormap**: AoLP is rendered as an HSV color wheel (hue = angle, saturation = DoLP, value = 1.0). This gives an intuitive visualization where color indicates polarization angle and saturation indicates how strongly polarized the light is. Unpolarized regions appear white.
+
+### CUDA kernels
+
+Six kernels handle all pixel format and view mode combinations:
+
+| Kernel | Input | Output | Purpose |
+|--------|-------|--------|---------|
+| `polarization_to_rgba_u8` | PolarizedMono8 | Half-res RGBA | Stokes + colormap in one pass |
+| `polarization_to_rgba_u16` | PolarizedMono12/16 | Half-res RGBA | Same with 16-bit normalization |
+| `quad_view_to_rgba_u8` | PolarizedMono8 | Full-res RGBA | 2x2 grid of all four angle channels |
+| `mono_to_rgba_u8` | Mono8 | Same-res RGBA | Grayscale passthrough |
+| `mono_to_rgba_u16` | Mono12/16 | Same-res RGBA | Grayscale with normalization |
+
+Each kernel thread processes one output pixel. Polarization kernels read four input pixels (one 2x2 superpixel) and compute Stokes parameters, AoLP/DoLP, and the final RGBA color entirely in registers. The `__ldg` intrinsic is used for texture-cache-friendly reads.
+
+Compilation targets `sm_87` (Orin Nano compute capability 8.7) with flush-to-zero, fast multiply-add, and relaxed precision division for maximum throughput.
+
+**Performance**: 1.65ms average per frame at 2448x2048 on Jetson Orin Nano 8GB, achieving 21+ FPS end-to-end with camera acquisition.
+
+### GPU buffer management
+
+- **Ring buffer**: 4 GPU-side slots for incoming raw frames. Pitch-aligned to 64 bytes for coalesced memory access. New frames overwrite the oldest slot in round-robin order.
+- **Double buffering**: Two RGBA output buffers — the GPU writes to the back buffer while the CPU reads the front buffer. `swap()` after kernel completion makes the result available without synchronization conflicts.
+- **Pre-allocation**: All GPU memory is allocated at maximum dimensions (2448x2048) during initialization. No runtime allocation or reallocation.
+
+### Frame pipeline threading
+
+```
+Camera (aravis)          Processing thread          UI thread
+     │                         │                        │
+     │──── raw Frame ─────────>│                        │
+     │     via mpsc::channel   │                        │
+     │                         │── GPU upload ──>       │
+     │                         │── kernel launch ──>    │
+     │                         │── sync + readback ──>  │
+     │                         │                        │
+     │                         │── ProcessedFrame ─────>│
+     │                         │   via mpsc::channel    │
+     │                         │                        │── texture upload
+     │                         │                        │── render
+```
+
+The processing thread drains the raw frame channel to get the latest frame (dropping intermediates), processes it on the GPU, and sends the result to the UI thread. The UI thread similarly drains to the latest processed frame and uploads to an egui texture. This design ensures the UI never blocks on the GPU and always displays the most recent data.
 
 ## View modes
 
 | Mode | Description |
 |------|-------------|
-| **Raw** | Direct pixel values converted to grayscale/RGB |
-| **Intensity (S0)** | Total intensity from Stokes parameter S0 |
-| **Pol 0/45/90/135** | Individual polarization angle channels |
-| **AoLP (color)** | Angle of Linear Polarization mapped to an HSV color wheel, with DoLP as saturation |
-| **DoLP** | Degree of Linear Polarization as grayscale (bright = highly polarized) |
-| **Quad View** | 2x2 grid showing all four angle channels simultaneously |
+| **Raw** | Direct pixel values as grayscale |
+| **Intensity (S0)** | Total intensity from Stokes parameter S0, auto-scaled |
+| **Pol 0/45/90/135** | Individual polarization angle channels, auto-scaled |
+| **AoLP** | Angle of linear polarization as HSV color wheel (hue = angle, saturation = DoLP) |
+| **DoLP** | Degree of linear polarization as grayscale (bright = highly polarized) |
+| **Quad View** | 2x2 grid showing all four angle channels at full resolution |
 
-## Architecture
+## Requirements
 
-### CameraBackend trait
+- Rust 1.75+ (2021 edition)
+- Linux (X11 or Wayland for the UI)
+- **For GigE Vision cameras**: libaravis-0.8 (`sudo apt install libaravis-dev`)
+- **For GPU acceleration**: NVIDIA GPU with CUDA 12.x (JetPack 6.x on Jetson)
 
-All camera interaction goes through the `CameraBackend` trait, which provides:
+## Quick start
 
-- Device enumeration and connection
-- Parameter control (exposure, gain, frame rate, pixel format)
-- Threaded streaming via `std::sync::mpsc` — `start_streaming()` spawns a producer thread and returns a `Receiver<Frame>`
+```bash
+# Run the UI with mock camera (no hardware needed)
+cargo run -p polaris-ui --no-default-features
 
-The UI calls `try_recv()` each frame and drains to the latest, dropping intermediate frames to maintain responsiveness.
+# Run the UI with aravis camera backend + CUDA
+cargo run -p polaris-ui --release
 
-### Mock backend
+# Run all unit/integration tests
+cargo test --workspace --release
 
-The mock backend generates synthetic frames with five test patterns:
+# Run camera integration tests (requires connected camera on same subnet)
+cargo test -p polaris-cuda --features camera-test --test camera_cuda_test \
+    --release -- --ignored --nocapture --test-threads=1
+```
 
-- **HorizontalGradient** — smooth intensity ramp
-- **Checkerboard** — alternating bright/dark blocks
-- **ColorBars** — SMPTE-style color bars (luminance for mono formats, full color for RGB)
-- **PolarizationSimulation** — spatially varying polarization state using Malus's law: left region is horizontally polarized, center is 45-degree, right is vertically polarized, top/bottom borders are unpolarized
-- **MovingStripe** — animated bright stripe for testing frame rate
+### Touch gestures
 
-Exposure and gain controls affect the simulated brightness via a normalized model.
+| Gesture | Action |
+|---------|--------|
+| Swipe left/right | Cycle through view modes |
+| Tap | Toggle HUD overlay |
+| Long press | Capture single frame |
+| Pinch | Zoom in/out (1x-8x) |
+| Drag (while zoomed) | Pan the viewport |
+| Swipe up from bottom | Open controls drawer |
 
-### Polarization pipeline
+### Keyboard shortcuts
 
-For polarized frames, the processing pipeline is:
-
-1. **Extract** — Quad-Bayer demux using the IMX250MZR superpixel layout: `(0,0)=90deg, (1,0)=45deg, (0,1)=135deg, (1,1)=0deg`. Produces four half-resolution float images normalized to [0, 1].
-2. **Stokes** — Computes Stokes parameters:
-   - S0 = (I\_0 + I\_45 + I\_90 + I\_135) / 2
-   - S1 = I\_0 - I\_90
-   - S2 = I\_45 - I\_135
-   - AoLP = 0.5 * atan2(S2, S1), wrapped to [0, pi)
-   - DoLP = sqrt(S1^2 + S2^2) / S0, clamped to [0, 1]
-3. **Colormap** — AoLP is rendered as an HSV color wheel (hue = angle, saturation = DoLP). DoLP is rendered as grayscale. Intensity channels are auto-scaled.
-
-### Pixel formats
-
-The library supports 10 pixel formats across three camera types:
-
-| Category | Formats |
-|----------|---------|
-| Monochrome | Mono8, Mono12, Mono16 |
-| Color | RGB8, BayerRG8, BayerRG12, BayerRG16 |
-| Polarized | PolarizedMono8, PolarizedMono12, PolarizedMono16 |
-
-12-bit formats use 16-bit storage (little-endian). Bayer formats use nearest-neighbor demosaic for display.
+| Key | Action |
+|-----|--------|
+| Space | Capture single frame (saved as PNG) |
+| R | Toggle raw frame recording (saved as TIFF sequence) |
 
 ## Tests
 
-```
-cargo test --workspace
-```
+**34 tests** across the workspace:
 
-**21 tests** across the workspace:
+| Crate | Tests | Coverage |
+|-------|-------|----------|
+| polaris-core | 6 | Mock backend lifecycle, streaming, parameter validation, pattern generation |
+| polaris-cuda | 13 | Kernel compilation, ring buffer alignment/wrap, output buffer roundtrip, processor creation, view mode dispatch, multi-frame sequential processing |
+| polaris-polarization | 15 | Stokes math for all polarization states, S0 calculation, AoLP/DoLP accuracy, colormap correctness, channel extraction |
 
-- **polaris-core** (6): Mock backend lifecycle, streaming, parameter validation, pattern generation
-- **polaris-polarization** (14): Stokes math for unpolarized/horizontal/vertical/45-degree/135-degree light, S0 calculation, AoLP-to-RGB colormap accuracy, DoLP grayscale, channel extraction from known superpixel data
-- **Integration** (1): End-to-end pipeline — mock backend generates a 2448x2048 polarization frame, extracts channels, computes Stokes parameters, and validates that AoLP is in [0, pi), DoLP is in [0, 1], and the simulated scene contains both polarized and unpolarized regions
+Plus 2 camera integration tests (ignored by default, require hardware):
+- **test_cuda_pipeline_with_camera**: 100-frame throughput benchmark
+- **test_cuda_all_view_modes_with_camera**: All 9 view modes produce valid output
+
+## GigE Vision camera setup
+
+The camera and host must be on the **same IP subnet with L2 connectivity** (same VLAN). GigE Vision streaming uses UDP multicast which does not traverse routers.
+
+1. Connect camera to the same switch/VLAN as the host
+2. Ensure both are on the same subnet (e.g., camera at 192.168.13.162, host at 192.168.13.89/24)
+3. Install `libaravis-dev` and `libusb-1.0-0-dev`
+4. Run `cargo run -p polaris-ui --release`
 
 ## Dependencies
 
-Minimal dependency set for fast compile times — all image processing is implemented directly without `image`, `ndarray`, or `opencv`:
+Minimal dependency set for embedded deployment:
 
-| Crate | Dependencies |
-|-------|-------------|
-| polaris-core | `thiserror`, `log` |
+| Crate | Key Dependencies |
+|-------|-----------------|
+| polaris-core | `thiserror`, `log`, `aravis` (optional) |
 | polaris-polarization | `polaris-core`, `thiserror`, `log` |
-| polaris-ui | `polaris-core`, `polaris-polarization`, `eframe`, `log`, `env_logger` |
-
-## Future work
-
-- **GigE Vision support** via `cameleon-rs` v0.2 (stub backend is in place at `polaris-core/src/backend/cameleon.rs`)
-- GenICam parameter introspection
-- Frame recording and playback
-- ROI selection
-- Histogram display
+| polaris-cuda | `polaris-core`, `cudarc` (CUDA 12.x + NVRTC), `thiserror`, `log` |
+| polaris-ui | `polaris-core`, `polaris-polarization`, `polaris-cuda` (optional), `eframe`, `image`, `chrono` |
