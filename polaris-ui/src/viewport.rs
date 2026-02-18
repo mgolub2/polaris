@@ -204,6 +204,27 @@ impl Viewport {
         }
     }
 
+    pub fn ui_with_zoom(&self, ui: &mut egui::Ui, zoom: f32, pan: egui::Vec2) {
+        if let Some(tex) = &self.texture {
+            let available = ui.available_size();
+            let tex_size = tex.size_vec2();
+            let base_scale = (available.x / tex_size.x).min(available.y / tex_size.y);
+            let scale = base_scale * zoom;
+            let display_size = tex_size * scale;
+            let center = ui.min_rect().min + available * 0.5;
+            let top_left = center - display_size * 0.5 + pan;
+            let rect = egui::Rect::from_min_size(top_left, display_size);
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(clip.intersect(ui.min_rect()));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.image(egui::load::SizedTexture::new(tex.id(), display_size));
+            });
+            ui.set_clip_rect(clip);
+        } else {
+            self.ui(ui);
+        }
+    }
+
     pub fn ui(&self, ui: &mut egui::Ui) {
         if let Some(tex) = &self.texture {
             let available = ui.available_size();
