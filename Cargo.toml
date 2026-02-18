@@ -2,6 +2,7 @@
 members = [
     "polaris-core",
     "polaris-polarization",
+    "polaris-cuda",
     "polaris-ui",
 ]
 resolver = "2"
