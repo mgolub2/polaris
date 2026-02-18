@@ -15,6 +15,9 @@ use polaris_polarization::stokes::StokesResult;
 use crate::capture::{self, RecordingMessage};
 use crate::viewport::{render_frame_into, ViewMode};
 
+#[cfg(feature = "cuda")]
+use polaris_cuda::{CudaProcessor, GpuViewMode};
+
 /// A pre-rendered frame ready for texture upload on the UI thread.
 pub struct ProcessedFrame {
     pub pixels: Vec<egui::Color32>,
@@ -242,16 +245,31 @@ fn processing_thread(
     recording_flag: Arc<AtomicBool>,
     recording_tx: Sender<RecordingMessage>,
 ) {
+    // Try to initialize CUDA
+    #[cfg(feature = "cuda")]
+    let mut cuda_proc = match CudaProcessor::new() {
+        Ok(p) => {
+            log::info!("CUDA processing enabled");
+            Some(p)
+        }
+        Err(e) => {
+            log::warn!("CUDA init failed, falling back to CPU: {e}");
+            None
+        }
+    };
+
+    // CPU fallback buffers
     let mut channels = PolarizationChannels::empty();
     let mut stokes = StokesResult::empty();
     let mut rgb_buf = Vec::new();
     let mut color32_buf: Vec<egui::Color32> = Vec::new();
+    #[cfg(feature = "cuda")]
+    let mut rgba_buf: Vec<u8> = Vec::new();
 
     loop {
-        // Block until at least one frame, then drain to latest
         let frame = match drain_to_latest(&raw_rx) {
             Some(f) => f,
-            None => break, // Channel closed, camera stopped
+            None => break,
         };
 
         // Recording: send a clone of the raw frame to the recording thread
@@ -259,19 +277,61 @@ fn processing_thread(
             let _ = recording_tx.send(RecordingMessage::Frame(frame.clone()));
         }
 
-        // Check capture flag (compare_exchange so only one frame gets captured)
         let do_capture = capture_flag
             .compare_exchange(true, false, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok();
 
-        let mode = ViewMode::from_u8(view_mode.load(Ordering::Relaxed));
+        let mode_u8 = view_mode.load(Ordering::Relaxed);
+        let mode = ViewMode::from_u8(mode_u8);
 
+        // Try CUDA path
+        #[cfg(feature = "cuda")]
+        if let Some(ref mut cuda) = cuda_proc {
+            let gpu_mode = GpuViewMode::from_u8(mode_u8);
+            match cuda.process_frame(&frame, gpu_mode) {
+                Ok(result) => {
+                    let npix = (result.width * result.height) as usize;
+                    rgba_buf.resize(npix * 4, 0);
+                    if cuda.read_output(&mut rgba_buf).is_ok() {
+                        // Convert RGBA u8 -> Color32
+                        color32_buf.clear();
+                        color32_buf.reserve(npix);
+                        for chunk in rgba_buf.chunks_exact(4) {
+                            color32_buf.push(egui::Color32::from_rgba_premultiplied(
+                                chunk[0], chunk[1], chunk[2], chunk[3],
+                            ));
+                        }
+
+                        let processed = ProcessedFrame {
+                            pixels: std::mem::take(&mut color32_buf),
+                            width: result.width,
+                            height: result.height,
+                            source_width: frame.width,
+                            source_height: frame.height,
+                            pixel_format: frame.pixel_format,
+                            frame_id: frame.frame_id,
+                            captured_frame: if do_capture { Some(frame) } else { None },
+                        };
+
+                        if processed_tx.send(processed).is_err() {
+                            break;
+                        }
+                        continue; // Skip CPU path
+                    }
+                }
+                Err(e) => {
+                    log::warn!("CUDA process failed, falling back to CPU: {e}");
+                    cuda_proc = None;
+                }
+            }
+        }
+
+        // CPU fallback path (original code)
         let (w, h) = match render_frame_into(&frame, mode, &mut channels, &mut stokes, &mut rgb_buf) {
             Some(dims) => dims,
-            None => continue, // Render failed, skip frame
+            None => continue,
         };
 
-        // Convert RGB8 → Color32 on this worker thread
         rgb8_to_color32(&rgb_buf, &mut color32_buf);
 
         let processed = ProcessedFrame {
@@ -286,11 +346,10 @@ fn processing_thread(
         };
 
         if processed_tx.send(processed).is_err() {
-            break; // UI side dropped the receiver
+            break;
         }
     }
 
-    // Signal recording thread to stop when processing thread exits
     let _ = recording_tx.send(RecordingMessage::Stop);
 }
 

@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["aravis-backend"]
+default = ["aravis-backend", "cuda"]
 aravis-backend = ["polaris-core/aravis-backend"]
+cuda = ["dep:polaris-cuda"]
 
 [dependencies]
 polaris-core = { path = "../polaris-core" }
 polaris-polarization = { path = "../polaris-polarization" }
+polaris-cuda = { path = "../polaris-cuda", optional = true }
 eframe = "0.31"
 log = "0.4"
 env_logger = "0.11"
