@@ -61,11 +61,6 @@ impl GestureState {
         }
     }
 
-    pub fn reset_zoom(&mut self) {
-        self.zoom_level = 1.0;
-        self.pan_offset = Vec2::ZERO;
-    }
-
     /// Main gesture update — call once per frame with the viewport rect.
     /// Returns a `GestureEvent` describing what happened this frame.
     pub fn update(&mut self, ui: &egui::Ui, viewport_rect: egui::Rect) -> GestureEvent {

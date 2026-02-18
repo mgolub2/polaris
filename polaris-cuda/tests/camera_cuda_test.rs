@@ -1,12 +1,9 @@
-//! Integration test: CUDA pipeline with real camera at 192.168.4.162
+//! Integration test: CUDA pipeline with real camera.
 //!
 //! This test requires:
-//! - A Lucid Vision Phoenix camera at 192.168.4.162
+//! - A Lucid Vision Phoenix camera on the same subnet as the host
 //! - The aravis system library (libaravis-dev / aravis-0.8)
-//! - The host must have an IP address on the camera's subnet (192.168.4.0/24).
-//!   GigE Vision streaming requires same-subnet connectivity.
-//!   Add a secondary IP if needed:
-//!     sudo ip addr add 192.168.4.1/24 dev enP8p1s0
+//! - GigE Vision streaming requires same-subnet L2 connectivity
 //!
 //! Run with:
 //!   cargo test -p polaris-cuda --features camera-test --test camera_cuda_test --release -- --ignored --nocapture --test-threads=1
@@ -18,17 +15,25 @@ use polaris_core::backend::CameraBackend;
 use polaris_cuda::{CudaProcessor, GpuViewMode};
 use std::time::{Duration, Instant};
 
-const CAMERA_IP: &str = "192.168.4.162";
-
 /// Connect to camera via AravisBackend.
 fn connect_camera() -> AravisBackend {
     let mut backend = AravisBackend::new();
     let cameras = backend.enumerate().expect("Failed to enumerate cameras");
     assert!(!cameras.is_empty(), "No cameras found");
-    println!("Found {} camera(s)", cameras.len());
+    for cam in &cameras {
+        println!(
+            "  Camera: id={} model={} serial={} vendor={}",
+            cam.id, cam.model, cam.serial, cam.vendor
+        );
+    }
+
+    // Connect by enumerated device ID (more reliable than hardcoded IP
+    // since aravis resolves the right interface automatically).
+    let camera_id = &cameras[0].id;
+    println!("Connecting to: {camera_id}");
 
     backend
-        .connect(CAMERA_IP)
+        .connect(camera_id)
         .expect("Failed to connect to camera");
 
     let params = backend.get_params().expect("Failed to get params");

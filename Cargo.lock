@@ -2667,6 +2667,7 @@ dependencies = [
 name = "polaris-cuda"
 version = "0.1.0"
 dependencies = [
+ "aravis",
  "cudarc",
  "log",
  "polaris-core",

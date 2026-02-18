@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-camera-test = ["polaris-core/aravis-backend"]
+camera-test = ["polaris-core/aravis-backend", "aravis"]
 
 [dependencies]
 polaris-core = { path = "../polaris-core", default-features = false }
 cudarc = { version = "0.16", features = ["cuda-12050", "nvrtc"] }
 log = "0.4"
 thiserror = "2"
+aravis = { version = "0.11", optional = true, default-features = false }
