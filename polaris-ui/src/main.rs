@@ -2,6 +2,7 @@ mod app;
 mod capture;
 mod connection;
 mod controls;
+mod gestures;
 mod pipeline;
 mod viewport;
 
