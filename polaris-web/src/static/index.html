@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head><title>Polaris</title></head>
+<body style="background:#000;color:#fff;font-family:monospace;padding:40px">
+<h1>POLARIS</h1>
+<p>WebSocket streaming frontend — connecting...</p>
+<div id="status"></div>
+<script>
+const ws = new WebSocket(`ws://${location.host}/ws/control`);
+ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.evt === 'status') {
+        document.getElementById('status').textContent =
+            `Streaming: ${msg.streaming} | FPS: ${msg.fps.toFixed(1)} | GPU: ${msg.gpu_ms.toFixed(1)}ms | Encode: ${msg.encode_ms.toFixed(1)}ms`;
+    }
+};
+</script>
+</body>
+</html>
