@@ -6,11 +6,12 @@ edition = "2021"
 [features]
 default = ["aravis-backend", "cuda"]
 aravis-backend = ["polaris-core/aravis-backend"]
-cuda = ["dep:polaris-cuda"]
+cuda = ["dep:polaris-cuda", "dep:cudarc"]
 
 [dependencies]
 polaris-core = { path = "../polaris-core" }
 polaris-cuda = { path = "../polaris-cuda", optional = true }
+cudarc = { version = "0.16", features = ["cuda-12050", "nvrtc"], optional = true }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
