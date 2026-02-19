@@ -120,17 +120,7 @@ pub fn start_pipeline(
 
     info!("Camera streaming started");
 
-    // Update status to streaming
-    {
-        let status = state.status.clone();
-        let rt = tokio::runtime::Handle::current();
-        rt.block_on(async {
-            let mut s = status.write().await;
-            s.streaming = true;
-        });
-    }
-
-    // Spawn the pipeline thread
+    // Spawn the pipeline thread (it will update status.streaming once running)
     let handle = std::thread::Builder::new()
         .name("pipeline".into())
         .spawn(move || {
