@@ -313,6 +313,28 @@ impl CudaProcessor {
     pub fn output_dimensions(&self) -> (u32, u32) {
         (self.output.width, self.output.height)
     }
+
+    /// Get a reference to the CUDA context.
+    pub fn cuda_context(&self) -> &Arc<CudaContext> {
+        &self.ctx
+    }
+
+    /// Get a reference to the CUDA stream.
+    pub fn cuda_stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
+    /// Get a reference to the front output buffer (GPU memory).
+    /// Contains the most recently processed RGBA8 frame data.
+    /// The stream must be synchronized before accessing.
+    pub fn output_front_slice(&self) -> &cudarc::driver::CudaSlice<u8> {
+        self.output.front_slice()
+    }
+
+    /// Get the byte size of the active output region.
+    pub fn output_size(&self) -> usize {
+        self.output.size
+    }
 }
 
 /// Compute output dimensions based on pixel format and view mode.

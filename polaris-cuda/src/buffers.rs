@@ -182,6 +182,11 @@ impl OutputBuffer {
     pub fn front_index(&self) -> usize {
         self.front
     }
+
+    /// Returns a reference to the front buffer's device memory.
+    pub fn front_slice(&self) -> &CudaSlice<u8> {
+        &self.buffers[self.front]
+    }
 }
 
 #[cfg(test)]

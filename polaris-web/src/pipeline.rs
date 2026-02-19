@@ -164,28 +164,23 @@ fn pipeline_thread(
         }
     };
 
-    // Initialize BC1 encoder with its own CUDA context (will be optimized in Task 6)
+    // Initialize BC1 encoder using the same CUDA context as the processor
     #[cfg(feature = "cuda")]
-    let mut bc1_encoder_state: Option<(Bc1Encoder, std::sync::Arc<cudarc::driver::CudaStream>)> = {
-        match cudarc::driver::CudaContext::new(0) {
-            Ok(bc1_ctx) => {
-                let bc1_stream = bc1_ctx.default_stream();
-                match Bc1Encoder::new(&bc1_ctx, &bc1_stream, 2448, 2048) {
-                    Ok(enc) => {
-                        info!("BC1 encoder initialized");
-                        Some((enc, bc1_stream))
-                    }
-                    Err(e) => {
-                        warn!("BC1 encoder init failed: {e}");
-                        None
-                    }
-                }
+    let mut bc1_encoder: Option<Bc1Encoder> = if let Some(ref proc) = cuda_processor {
+        let ctx = proc.cuda_context();
+        let stream = proc.cuda_stream();
+        match Bc1Encoder::new(ctx, stream, 2448, 2048) {
+            Ok(enc) => {
+                info!("BC1 encoder initialized (shared CUDA context)");
+                Some(enc)
             }
             Err(e) => {
-                warn!("BC1 CUDA context init failed: {e}");
+                warn!("BC1 encoder init failed: {e}");
                 None
             }
         }
+    } else {
+        None
     };
 
     // JPEG encoder (always available)
@@ -279,41 +274,35 @@ fn pipeline_thread(
             out_height = frame.height;
         }
 
-        // Encode BC1 (if CUDA available)
+        // Encode BC1 directly from GPU output buffer (no extra DtoH+HtoD round-trip)
         #[cfg(feature = "cuda")]
         {
-            if let Some((ref mut bc1_enc, ref bc1_stream)) = bc1_encoder_state {
-                let bc1_start = Instant::now();
-                let rgba_slice = &rgba_buf[..(out_width * out_height * 4) as usize];
-
-                // Upload RGBA to BC1 encoder's GPU context and encode
-                match bc1_stream.memcpy_stod(rgba_slice) {
-                    Ok(rgba_device) => {
-                        match bc1_enc.encode(&rgba_device, out_width, out_height) {
-                            Ok(bc1_size) => {
-                                let bc1_encode_ms = bc1_start.elapsed().as_secs_f64() * 1000.0;
-                                let mut bc1_data = vec![0u8; bc1_size];
-                                match bc1_enc.read_output(&mut bc1_data) {
-                                    Ok(()) => {
-                                        let bc1_frame = EncodedFrame {
-                                            data: Arc::new(bc1_data),
-                                            format: FrameFormat::Bc1,
-                                            width: out_width,
-                                            height: out_height,
-                                            frame_id,
-                                            encode_ms: bc1_encode_ms,
-                                            gpu_ms,
-                                        };
-                                        // Ignore send error (no subscribers)
-                                        let _ = state.frame_tx.send(bc1_frame);
-                                    }
-                                    Err(e) => debug!("BC1 read_output failed: {e}"),
+            if let Some(ref mut bc1_enc) = bc1_encoder {
+                if let Some(ref proc) = cuda_processor {
+                    let bc1_start = Instant::now();
+                    let output_slice = proc.output_front_slice();
+                    match bc1_enc.encode(output_slice, out_width, out_height) {
+                        Ok(bc1_size) => {
+                            let bc1_encode_ms = bc1_start.elapsed().as_secs_f64() * 1000.0;
+                            let mut bc1_data = vec![0u8; bc1_size];
+                            match bc1_enc.read_output(&mut bc1_data) {
+                                Ok(()) => {
+                                    let bc1_frame = EncodedFrame {
+                                        data: Arc::new(bc1_data),
+                                        format: FrameFormat::Bc1,
+                                        width: out_width,
+                                        height: out_height,
+                                        frame_id,
+                                        encode_ms: bc1_encode_ms,
+                                        gpu_ms,
+                                    };
+                                    let _ = state.frame_tx.send(bc1_frame);
                                 }
+                                Err(e) => debug!("BC1 read_output failed: {e}"),
                             }
-                            Err(e) => debug!("BC1 encode failed: {e}"),
                         }
+                        Err(e) => debug!("BC1 encode failed: {e}"),
                     }
-                    Err(e) => debug!("BC1 HtoD upload failed: {e}"),
                 }
             }
         }
