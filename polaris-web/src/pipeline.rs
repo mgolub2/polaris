@@ -6,12 +6,12 @@
 // both encoded frames to all connected WebSocket clients via a tokio
 // broadcast channel.
 
-use std::sync::atomic::AtomicU8;
-#[cfg(feature = "cuda")]
+use std::sync::atomic::{AtomicU32, AtomicU8};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use bytes::Bytes;
 use log::{debug, error, info, warn};
 use tokio::sync::broadcast;
 
@@ -35,7 +35,7 @@ pub enum FrameFormat {
 /// An encoded frame ready for transmission over WebSocket.
 #[derive(Clone)]
 pub struct EncodedFrame {
-    pub data: Arc<Vec<u8>>,
+    pub data: Bytes,
     pub format: FrameFormat,
     pub width: u32,
     pub height: u32,
@@ -65,16 +65,22 @@ pub struct PipelineState {
     pub view_mode: Arc<AtomicU8>,
     /// Current stream status, updated by the pipeline thread.
     pub status: Arc<tokio::sync::RwLock<StreamStatus>>,
+    /// Number of active BC1 stream subscribers.
+    pub bc1_subscribers: Arc<AtomicU32>,
+    /// Number of active JPEG stream subscribers.
+    pub jpeg_subscribers: Arc<AtomicU32>,
 }
 
 impl PipelineState {
     /// Create a new PipelineState with default values.
     pub fn new() -> Self {
-        let (frame_tx, _) = broadcast::channel(4);
+        let (frame_tx, _) = broadcast::channel(2);
         Self {
             frame_tx,
             view_mode: Arc::new(AtomicU8::new(0)),
             status: Arc::new(tokio::sync::RwLock::new(StreamStatus::default())),
+            bc1_subscribers: Arc::new(AtomicU32::new(0)),
+            jpeg_subscribers: Arc::new(AtomicU32::new(0)),
         }
     }
 }
@@ -191,6 +197,10 @@ fn pipeline_thread(
     // RGBA host buffer (reused across frames)
     let mut rgba_buf: Vec<u8> = Vec::new();
 
+    // BC1 host readback buffer (reused across frames)
+    #[cfg(feature = "cuda")]
+    let mut bc1_host_buf: Vec<u8> = Vec::new();
+
     loop {
         // Drain to the latest frame
         let frame = match drain_to_latest(&frame_rx) {
@@ -205,6 +215,10 @@ fn pipeline_thread(
         let mut out_width = frame.width;
         let mut out_height = frame.height;
 
+        // Check if JPEG subscribers need the host RGBA readback
+        #[allow(unused_variables)]
+        let need_jpeg = state.jpeg_subscribers.load(Ordering::Relaxed) > 0;
+
         // Process through CUDA if available
         #[cfg(feature = "cuda")]
         let cuda_ok = if let Some(ref mut proc) = cuda_processor {
@@ -218,16 +232,19 @@ fn pipeline_thread(
                     out_width = result.width;
                     out_height = result.height;
 
-                    // Read RGBA output from GPU to host
-                    let rgba_size = (out_width * out_height * 4) as usize;
-                    rgba_buf.resize(rgba_size, 0u8);
-                    match proc.read_output(&mut rgba_buf) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            warn!("GPU read_output failed: {e}");
-                            false
+                    // Only read RGBA output from GPU to host if JPEG subscribers
+                    // need it. BC1 encodes directly from the GPU buffer.
+                    if need_jpeg {
+                        let rgba_size = (out_width * out_height * 4) as usize;
+                        rgba_buf.resize(rgba_size, 0u8);
+                        match proc.read_output(&mut rgba_buf) {
+                            Ok(()) => {}
+                            Err(e) => {
+                                warn!("GPU read_output failed: {e}");
+                            }
                         }
                     }
+                    true
                 }
                 Err(e) => {
                     warn!("GPU process_frame failed: {e}");
@@ -264,57 +281,63 @@ fn pipeline_thread(
             out_height = frame.height;
         }
 
-        // Encode BC1 directly from GPU output buffer (no extra DtoH+HtoD round-trip)
+        // Encode BC1 only when there are BC1 subscribers
         #[cfg(feature = "cuda")]
         {
-            if let Some(ref mut bc1_enc) = bc1_encoder {
-                if let Some(ref proc) = cuda_processor {
-                    let bc1_start = Instant::now();
-                    let output_slice = proc.output_front_slice();
-                    match bc1_enc.encode(output_slice, out_width, out_height) {
-                        Ok(bc1_size) => {
-                            let bc1_encode_ms = bc1_start.elapsed().as_secs_f64() * 1000.0;
-                            let mut bc1_data = vec![0u8; bc1_size];
-                            match bc1_enc.read_output(&mut bc1_data) {
-                                Ok(()) => {
-                                    let bc1_frame = EncodedFrame {
-                                        data: Arc::new(bc1_data),
-                                        format: FrameFormat::Bc1,
-                                        width: out_width,
-                                        height: out_height,
-                                        frame_id,
-                                        encode_ms: bc1_encode_ms,
-                                        gpu_ms,
-                                    };
-                                    let _ = state.frame_tx.send(bc1_frame);
+            let want_bc1 = state.bc1_subscribers.load(Ordering::Relaxed) > 0;
+            if want_bc1 {
+                if let Some(ref mut bc1_enc) = bc1_encoder {
+                    if let Some(ref proc) = cuda_processor {
+                        let bc1_start = Instant::now();
+                        let output_slice = proc.output_front_slice();
+                        match bc1_enc.encode(output_slice, out_width, out_height) {
+                            Ok(bc1_size) => {
+                                let bc1_encode_ms = bc1_start.elapsed().as_secs_f64() * 1000.0;
+                                bc1_host_buf.resize(bc1_size, 0u8);
+                                match bc1_enc.read_output(&mut bc1_host_buf) {
+                                    Ok(()) => {
+                                        let bc1_frame = EncodedFrame {
+                                            data: Bytes::copy_from_slice(&bc1_host_buf[..bc1_size]),
+                                            format: FrameFormat::Bc1,
+                                            width: out_width,
+                                            height: out_height,
+                                            frame_id,
+                                            encode_ms: bc1_encode_ms,
+                                            gpu_ms,
+                                        };
+                                        let _ = state.frame_tx.send(bc1_frame);
+                                    }
+                                    Err(e) => debug!("BC1 read_output failed: {e}"),
                                 }
-                                Err(e) => debug!("BC1 read_output failed: {e}"),
                             }
+                            Err(e) => debug!("BC1 encode failed: {e}"),
                         }
-                        Err(e) => debug!("BC1 encode failed: {e}"),
                     }
                 }
             }
         }
 
-        // Encode JPEG (always)
+        // Encode JPEG only when there are JPEG subscribers
         {
-            let jpeg_start = Instant::now();
-            match jpeg_encoder.encode(&rgba_buf, out_width, out_height) {
-                Ok(jpeg_data) => {
-                    encode_ms = jpeg_start.elapsed().as_secs_f64() * 1000.0;
-                    let jpeg_frame = EncodedFrame {
-                        data: Arc::new(jpeg_data),
-                        format: FrameFormat::Jpeg,
-                        width: out_width,
-                        height: out_height,
-                        frame_id,
-                        encode_ms,
-                        gpu_ms,
-                    };
-                    let _ = state.frame_tx.send(jpeg_frame);
+            let want_jpeg = state.jpeg_subscribers.load(Ordering::Relaxed) > 0;
+            if want_jpeg {
+                let jpeg_start = Instant::now();
+                match jpeg_encoder.encode(&rgba_buf, out_width, out_height) {
+                    Ok(jpeg_data) => {
+                        encode_ms = jpeg_start.elapsed().as_secs_f64() * 1000.0;
+                        let jpeg_frame = EncodedFrame {
+                            data: Bytes::from(jpeg_data),
+                            format: FrameFormat::Jpeg,
+                            width: out_width,
+                            height: out_height,
+                            frame_id,
+                            encode_ms,
+                            gpu_ms,
+                        };
+                        let _ = state.frame_tx.send(jpeg_frame);
+                    }
+                    Err(e) => warn!("JPEG encode failed: {e}"),
                 }
-                Err(e) => warn!("JPEG encode failed: {e}"),
             }
         }
 

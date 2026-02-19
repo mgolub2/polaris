@@ -5,6 +5,7 @@
 // filters the broadcast channel to send only matching frames as binary
 // WebSocket messages.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket};
@@ -42,6 +43,13 @@ pub async fn handle_stream_ws(mut ws: WebSocket, state: Arc<PipelineState>) {
 
     info!("Stream WS: client requested format {:?}", format);
 
+    // Register this subscriber so the pipeline produces the needed format
+    let subscriber_counter = match format {
+        FrameFormat::Bc1 => &state.bc1_subscribers,
+        FrameFormat::Jpeg => &state.jpeg_subscribers,
+    };
+    subscriber_counter.fetch_add(1, Ordering::Relaxed);
+
     // Read current dimensions from status
     let (width, height) = {
         let status = state.status.read().await;
@@ -73,6 +81,7 @@ pub async fn handle_stream_ws(mut ws: WebSocket, state: Arc<PipelineState>) {
 
     if let Err(e) = ws.send(Message::Text(config.to_string().into())).await {
         warn!("Stream WS: failed to send config: {e}");
+        subscriber_counter.fetch_sub(1, Ordering::Relaxed);
         return;
     }
 
@@ -88,15 +97,15 @@ pub async fn handle_stream_ws(mut ws: WebSocket, state: Arc<PipelineState>) {
                     continue;
                 }
 
-                // Send frame data as binary
-                let data = (*frame.data).clone();
+                // Send frame data as binary (Bytes::clone is O(1) refcount bump)
+                let data = frame.data.clone();
                 if let Err(e) = ws.send(Message::Binary(data.into())).await {
                     debug!("Stream WS: send failed (client disconnected?): {e}");
                     break;
                 }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                warn!("Stream WS: lagged by {n} frames, continuing");
+                debug!("Stream WS: lagged by {n} frames, continuing");
                 continue;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -105,6 +114,9 @@ pub async fn handle_stream_ws(mut ws: WebSocket, state: Arc<PipelineState>) {
             }
         }
     }
+
+    // Unregister subscriber
+    subscriber_counter.fetch_sub(1, Ordering::Relaxed);
 
     info!("Stream WebSocket disconnected");
 }
