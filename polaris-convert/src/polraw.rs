@@ -90,7 +90,8 @@ mod tests {
         for i in 0..frame_count {
             data.extend_from_slice(&(i * 1000).to_le_bytes()); // timestamp_ns
             data.extend_from_slice(&i.to_le_bytes()); // frame_id
-            data.extend(vec![(i & 0xFF) as u8; frame_data_size]); // pixel data
+            let fill = (i & 0xFF) as u8;
+            data.extend(vec![fill; frame_data_size]); // pixel data
         }
         data
     }
