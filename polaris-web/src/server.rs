@@ -1,20 +1,22 @@
-// HTTP and WebSocket server router.
+// HTTP server router.
 //
-// Sets up all routes: static HTML, REST API endpoints, and WebSocket
-// upgrade endpoints for streaming and control.
+// Sets up all routes: static HTML, REST API endpoints for status and mode
+// switching, and the WebRTC SDP exchange endpoint.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
+use log::info;
 
-use crate::control::handle_control_ws;
 use crate::pipeline::PipelineState;
-use crate::stream::handle_stream_ws;
+use crate::webrtc;
 
-/// Embedded placeholder HTML served at `/`.
+/// Embedded HTML served at `/`.
 const INDEX_HTML: &str = include_str!("static/index.html");
 
 /// Create the axum Router with all routes and shared pipeline state.
@@ -23,8 +25,8 @@ pub fn create_router(state: Arc<PipelineState>) -> Router {
         .route("/", get(index_handler))
         .route("/api/modes", get(modes_handler))
         .route("/api/status", get(status_handler))
-        .route("/ws/stream", get(ws_stream_handler))
-        .route("/ws/control", get(ws_control_handler))
+        .route("/api/mode", post(mode_handler))
+        .route("/api/webrtc/offer", post(webrtc_offer_handler))
         .with_state(state)
 }
 
@@ -50,9 +52,7 @@ async fn modes_handler() -> impl IntoResponse {
 }
 
 /// Return the current pipeline stream status as JSON.
-async fn status_handler(
-    State(state): State<Arc<PipelineState>>,
-) -> impl IntoResponse {
+async fn status_handler(State(state): State<Arc<PipelineState>>) -> impl IntoResponse {
     let status = state.status.read().await;
     let json = serde_json::json!({
         "streaming": status.streaming,
@@ -66,18 +66,78 @@ async fn status_handler(
     axum::Json(json)
 }
 
-/// WebSocket upgrade handler for /ws/stream.
-async fn ws_stream_handler(
-    ws: WebSocketUpgrade,
+/// Set the view mode via POST /api/mode.
+///
+/// Request body: `{"mode": "aolp"}`
+async fn mode_handler(
     State(state): State<Arc<PipelineState>>,
+    axum::Json(body): axum::Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_stream_ws(socket, state))
+    let mode_str = match body.get("mode").and_then(|v| v.as_str()) {
+        Some(s) => s,
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({"error": "missing 'mode' field"})),
+            );
+        }
+    };
+
+    let mode_val = mode_string_to_u8(mode_str);
+    state.view_mode.store(mode_val, Ordering::Relaxed);
+    info!("View mode set to {mode_str} ({mode_val})");
+
+    (
+        StatusCode::OK,
+        axum::Json(serde_json::json!({"mode": mode_str, "id": mode_val})),
+    )
 }
 
-/// WebSocket upgrade handler for /ws/control.
-async fn ws_control_handler(
-    ws: WebSocketUpgrade,
+/// WebRTC SDP offer exchange via POST /api/webrtc/offer.
+///
+/// Request body: `{"type": "offer", "sdp": "v=0\r\n..."}`
+/// Response: `{"type": "answer", "sdp": "v=0\r\n..."}`
+async fn webrtc_offer_handler(
     State(state): State<Arc<PipelineState>>,
+    axum::Json(body): axum::Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_control_ws(socket, state))
+    let offer_sdp = match body.get("sdp").and_then(|v| v.as_str()) {
+        Some(s) => s,
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({"error": "missing 'sdp' field"})),
+            );
+        }
+    };
+
+    match webrtc::handle_offer(offer_sdp, &state.webrtc) {
+        Ok(answer_sdp) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "type": "answer",
+                "sdp": answer_sdp,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({"error": e})),
+        ),
+    }
+}
+
+/// Map mode name strings to GpuViewMode u8 values.
+fn mode_string_to_u8(mode: &str) -> u8 {
+    match mode {
+        "raw" => 0,
+        "intensity" => 1,
+        "pol0" => 2,
+        "pol45" => 3,
+        "pol90" => 4,
+        "pol135" => 5,
+        "aolp" => 6,
+        "dolp" => 7,
+        "quad" => 8,
+        _ => 0,
+    }
 }

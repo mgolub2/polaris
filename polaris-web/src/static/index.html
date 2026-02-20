@@ -67,15 +67,19 @@ html, body {
 
 #viewport-container {
     position: fixed;
-    top: 0; left: 0; right: 0; bottom: 0;
+    top: 40px; left: 0; right: 0; bottom: 44px;
     display: flex;
     align-items: center;
     justify-content: center;
+    background: #000;
 }
 
 #viewport {
     display: block;
     background: #000;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
 }
 
 #footer {
@@ -126,11 +130,11 @@ html, body {
     <span class="stat">GPU <span class="val" id="val-gpu">--</span>ms</span>
     <span class="stat">Enc <span class="val" id="val-enc">--</span>ms</span>
     <span class="disconnected" id="disconnected-label" style="display:none">Disconnected</span>
-    <span class="format-badge" id="format-badge">--</span>
+    <span class="format-badge" id="format-badge">WebRTC</span>
 </div>
 
 <div id="viewport-container">
-    <canvas id="viewport"></canvas>
+    <video id="viewport" autoplay playsinline muted></video>
 </div>
 
 <div id="footer">
@@ -148,437 +152,113 @@ html, body {
 <script>
 'use strict';
 
-// ---------------------------------------------------------------------------
-// WGSL shaders (embedded as JS strings)
-// ---------------------------------------------------------------------------
-
-const SHADER_SOURCE = /* wgsl */`
-@group(0) @binding(0) var tex: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-
-@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
-    // Fullscreen triangle: 3 vertices, no vertex buffer
-    let pos = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return vec4f(pos[vi], 0, 1);
-}
-
-@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let dims = vec2f(textureDimensions(tex));
-    let uv = pos.xy / dims;
-    let flipped_uv = vec2f(uv.x, 1.0 - uv.y);
-    return textureSample(tex, samp, flipped_uv);
-}
-`;
-
-// ---------------------------------------------------------------------------
-// WebGPURenderer
-// ---------------------------------------------------------------------------
-
-class WebGPURenderer {
-    constructor(canvas, width, height) {
-        this.canvas = canvas;
-        this.width = width;
-        this.height = height;
-        this.device = null;
-        this.ctx = null;
-        this.pipeline = null;
-        this.texture = null;
-        this.bindGroup = null;
-        this.presentFormat = null;
-    }
-
-    async init() {
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter) throw new Error('No WebGPU adapter');
-
-        this.device = await adapter.requestDevice({
-            requiredFeatures: ['texture-compression-bc'],
-        });
-
-        this.canvas.width = this.width;
-        this.canvas.height = this.height;
-
-        this.ctx = this.canvas.getContext('webgpu');
-        this.presentFormat = navigator.gpu.getPreferredCanvasFormat();
-        this.ctx.configure({
-            device: this.device,
-            format: this.presentFormat,
-            alphaMode: 'opaque',
-        });
-
-        // Create BC1 texture
-        this.texture = this.device.createTexture({
-            size: [this.width, this.height],
-            format: 'bc1-rgba-unorm',
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-
-        // Sampler
-        const sampler = this.device.createSampler({
-            magFilter: 'linear',
-            minFilter: 'linear',
-        });
-
-        // Shader module
-        const shaderModule = this.device.createShaderModule({ code: SHADER_SOURCE });
-
-        // Bind group layout
-        const bindGroupLayout = this.device.createBindGroupLayout({
-            entries: [
-                { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-                { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-            ],
-        });
-
-        // Pipeline layout
-        const pipelineLayout = this.device.createPipelineLayout({
-            bindGroupLayouts: [bindGroupLayout],
-        });
-
-        // Render pipeline
-        this.pipeline = this.device.createRenderPipeline({
-            layout: pipelineLayout,
-            vertex: {
-                module: shaderModule,
-                entryPoint: 'vs',
-            },
-            fragment: {
-                module: shaderModule,
-                entryPoint: 'fs',
-                targets: [{ format: this.presentFormat }],
-            },
-            primitive: { topology: 'triangle-list' },
-        });
-
-        // Bind group
-        this.bindGroup = this.device.createBindGroup({
-            layout: bindGroupLayout,
-            entries: [
-                { binding: 0, resource: this.texture.createView() },
-                { binding: 1, resource: sampler },
-            ],
-        });
-    }
-
-    renderFrame(bc1Data) {
-        if (!this.device || !this.pipeline) return;
-
-        const bytesPerRow = Math.ceil(this.width / 4) * 8;
-
-        this.device.queue.writeTexture(
-            { texture: this.texture },
-            bc1Data,
-            { bytesPerRow: bytesPerRow, rowsPerImage: this.height },
-            { width: this.width, height: this.height },
-        );
-
-        const commandEncoder = this.device.createCommandEncoder();
-        const textureView = this.ctx.getCurrentTexture().createView();
-
-        const renderPass = commandEncoder.beginRenderPass({
-            colorAttachments: [{
-                view: textureView,
-                loadOp: 'clear',
-                storeOp: 'store',
-                clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            }],
-        });
-
-        renderPass.setPipeline(this.pipeline);
-        renderPass.setBindGroup(0, this.bindGroup);
-        renderPass.draw(3);
-        renderPass.end();
-
-        this.device.queue.submit([commandEncoder.finish()]);
-    }
-
-    destroy() {
-        if (this.texture) { this.texture.destroy(); this.texture = null; }
-        if (this.device) { this.device.destroy(); this.device = null; }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// CanvasRenderer (JPEG fallback)
-// ---------------------------------------------------------------------------
-
-class CanvasRenderer {
-    constructor(canvas, width, height) {
-        this.canvas = canvas;
-        this.width = width;
-        this.height = height;
-        this.ctx = null;
-    }
-
-    async init() {
-        this.canvas.width = this.width;
-        this.canvas.height = this.height;
-        this.ctx = this.canvas.getContext('2d');
-        this.ctx.fillStyle = '#000';
-        this.ctx.fillRect(0, 0, this.width, this.height);
-    }
-
-    async renderFrame(jpegData) {
-        if (!this.ctx) return;
-        try {
-            const blob = new Blob([jpegData], { type: 'image/jpeg' });
-            const bitmap = await createImageBitmap(blob);
-            this.ctx.drawImage(bitmap, 0, 0, this.canvas.width, this.canvas.height);
-            bitmap.close();
-        } catch (e) {
-            console.warn('CanvasRenderer: failed to decode JPEG frame', e);
-        }
-    }
-
-    destroy() {
-        this.ctx = null;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// PolarisClient
-// ---------------------------------------------------------------------------
-
 class PolarisClient {
     constructor() {
-        this.renderer = null;
-        this.streamWs = null;
-        this.controlWs = null;
-        this.format = null;
-        this.width = 0;
-        this.height = 0;
-        this.canvas = document.getElementById('viewport');
+        this.pc = null;
+        this.video = document.getElementById('viewport');
         this.activeMode = 'raw';
-
-        // Frame scheduling: store latest frame data, render via rAF
-        this.pendingFrame = null;
-        this.rafId = null;
-
-        // Client-side FPS tracking
-        this.frameCount = 0;
-        this.fpsTimer = performance.now();
-        this.clientFps = 0;
-
-        // Reconnection
-        this.reconnectTimer = null;
         this.connected = false;
-
-        // WebGPU capability detection results
-        this.hasWebGPU = false;
-        this.hasBc1 = false;
+        this.reconnectTimer = null;
+        this.statusTimer = null;
     }
 
     async start() {
-        await this.detectCapabilities();
         this.setupModeButtons();
-        this.setupResize();
-        this.connect();
+        this.startStatusPolling();
+        await this.connectWebRTC();
     }
 
-    async detectCapabilities() {
-        try {
-            const adapter = await navigator.gpu?.requestAdapter();
-            if (adapter) {
-                this.hasWebGPU = true;
-                this.hasBc1 = adapter.features.has('texture-compression-bc');
-            }
-        } catch (e) {
-            console.log('WebGPU not available:', e);
-        }
-        console.log('Capabilities: WebGPU=' + this.hasWebGPU + ' BC1=' + this.hasBc1);
-    }
-
-    connect() {
+    async connectWebRTC() {
         this.clearReconnect();
-        this.connectControl();
-        this.connectStream();
-    }
 
-    connectControl() {
-        if (this.controlWs) {
-            try { this.controlWs.close(); } catch (_) {}
-        }
-
-        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        this.controlWs = new WebSocket(`${proto}//${location.host}/ws/control`);
-
-        this.controlWs.onopen = () => {
-            console.log('Control WS connected');
-            this.setConnected(true);
-        };
-
-        this.controlWs.onmessage = (e) => {
-            try {
-                const msg = JSON.parse(e.data);
-                if (msg.evt === 'status') {
-                    this.updateStatus(msg);
-                }
-            } catch (err) {
-                console.warn('Control WS: bad message', err);
-            }
-        };
-
-        this.controlWs.onclose = () => {
-            console.log('Control WS disconnected');
-            this.setConnected(false);
-            this.scheduleReconnect();
-        };
-
-        this.controlWs.onerror = (e) => {
-            console.warn('Control WS error', e);
-        };
-    }
-
-    connectStream() {
-        if (this.streamWs) {
-            try { this.streamWs.close(); } catch (_) {}
-        }
-
-        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        this.streamWs = new WebSocket(`${proto}//${location.host}/ws/stream`);
-        this.streamWs.binaryType = 'arraybuffer';
-
-        this.streamWs.onopen = () => {
-            console.log('Stream WS connected');
-
-            // Send capabilities
-            const preferred = (this.hasWebGPU && this.hasBc1) ? 'bc1' : 'jpeg';
-            const caps = JSON.stringify({
-                type: 'capabilities',
-                webgpu: this.hasWebGPU,
-                bc1: this.hasBc1,
-                preferred: preferred,
-            });
-            this.streamWs.send(caps);
-            console.log('Sent capabilities: ' + caps);
-        };
-
-        this.streamWs.onmessage = async (e) => {
-            if (typeof e.data === 'string') {
-                // JSON config message
-                try {
-                    const msg = JSON.parse(e.data);
-                    if (msg.type === 'config') {
-                        await this.handleConfig(msg);
-                    }
-                } catch (err) {
-                    console.warn('Stream WS: bad text message', err);
-                }
-            } else {
-                // Binary frame data
-                this.onFrame(e.data);
-            }
-        };
-
-        this.streamWs.onclose = () => {
-            console.log('Stream WS disconnected');
-            this.setConnected(false);
-            this.scheduleReconnect();
-        };
-
-        this.streamWs.onerror = (e) => {
-            console.warn('Stream WS error', e);
-        };
-    }
-
-    async handleConfig(config) {
-        console.log('Stream config:', config);
-        this.format = config.format;
-        this.width = config.width;
-        this.height = config.height;
-
-        // Update format badge
-        document.getElementById('format-badge').textContent = this.format.toUpperCase();
-
-        // Destroy previous renderer
-        if (this.renderer) {
-            this.renderer.destroy();
-            this.renderer = null;
-        }
-
-        // Create appropriate renderer
-        if (this.format === 'bc1') {
-            this.renderer = new WebGPURenderer(this.canvas, this.width, this.height);
-        } else {
-            this.renderer = new CanvasRenderer(this.canvas, this.width, this.height);
+        // Clean up existing connection
+        if (this.pc) {
+            this.pc.close();
+            this.pc = null;
         }
 
         try {
-            await this.renderer.init();
-            console.log('Renderer initialized: ' + this.format);
-            this.resizeCanvas();
-            this.startRenderLoop();
-        } catch (err) {
-            console.error('Renderer init failed:', err);
-            // Fallback to canvas if WebGPU init fails
-            if (this.format === 'bc1') {
-                console.log('Falling back to Canvas renderer');
-                this.renderer.destroy();
-                this.format = 'jpeg';
-                this.renderer = new CanvasRenderer(this.canvas, this.width, this.height);
-                await this.renderer.init();
-                document.getElementById('format-badge').textContent = 'JPEG';
-                this.resizeCanvas();
-                this.startRenderLoop();
-            }
-        }
-    }
+            this.pc = new RTCPeerConnection({
+                iceServers: [],
+                bundlePolicy: 'max-bundle',
+            });
 
-    onFrame(data) {
-        // Store latest frame; the rAF loop will pick it up
-        this.pendingFrame = data;
+            // Add recvonly video transceiver
+            this.pc.addTransceiver('video', { direction: 'recvonly' });
 
-        // Client-side FPS counter
-        this.frameCount++;
-        const now = performance.now();
-        const elapsed = now - this.fpsTimer;
-        if (elapsed >= 1000) {
-            this.clientFps = (this.frameCount / elapsed) * 1000;
-            this.frameCount = 0;
-            this.fpsTimer = now;
-        }
-    }
-
-    startRenderLoop() {
-        if (this.rafId !== null) {
-            cancelAnimationFrame(this.rafId);
-        }
-
-        const loop = () => {
-            this.rafId = requestAnimationFrame(loop);
-
-            if (this.pendingFrame && this.renderer) {
-                const frame = this.pendingFrame;
-                this.pendingFrame = null;
-
-                if (this.format === 'bc1') {
-                    this.renderer.renderFrame(frame);
+            // Handle incoming track
+            this.pc.ontrack = (e) => {
+                console.log('Got remote track:', e.track.kind);
+                if (e.streams && e.streams[0]) {
+                    this.video.srcObject = e.streams[0];
                 } else {
-                    // CanvasRenderer.renderFrame is async but we fire-and-forget
-                    this.renderer.renderFrame(frame);
+                    const stream = new MediaStream([e.track]);
+                    this.video.srcObject = stream;
                 }
-            }
-        };
+                this.setConnected(true);
+            };
 
-        this.rafId = requestAnimationFrame(loop);
+            this.pc.oniceconnectionstatechange = () => {
+                const state = this.pc.iceConnectionState;
+                console.log('ICE state:', state);
+                if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+                    this.setConnected(false);
+                    this.scheduleReconnect();
+                }
+            };
+
+            // Create and set local offer
+            const offer = await this.pc.createOffer();
+            await this.pc.setLocalDescription(offer);
+
+            // Send offer to server, get answer
+            const resp = await fetch('/api/webrtc/offer', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: 'offer', sdp: offer.sdp }),
+            });
+
+            if (!resp.ok) {
+                const err = await resp.text();
+                throw new Error('Server rejected offer: ' + err);
+            }
+
+            const answer = await resp.json();
+            await this.pc.setRemoteDescription(new RTCSessionDescription({
+                type: 'answer',
+                sdp: answer.sdp,
+            }));
+
+            console.log('WebRTC SDP exchange complete');
+
+        } catch (e) {
+            console.error('WebRTC connect failed:', e);
+            this.setConnected(false);
+            this.scheduleReconnect();
+        }
     }
 
-    updateStatus(msg) {
-        const fpsEl = document.getElementById('val-fps');
-        const gpuEl = document.getElementById('val-gpu');
-        const encEl = document.getElementById('val-enc');
+    startStatusPolling() {
+        if (this.statusTimer) clearInterval(this.statusTimer);
+        this.statusTimer = setInterval(() => this.fetchStatus(), 1000);
+    }
 
-        // Prefer client-side FPS if available, else use server-reported
-        const fps = this.clientFps > 0 ? this.clientFps : (msg.fps || 0);
-        fpsEl.textContent = fps.toFixed(1);
-        gpuEl.textContent = (msg.gpu_ms || 0).toFixed(1);
-        encEl.textContent = (msg.encode_ms || 0).toFixed(1);
+    async fetchStatus() {
+        try {
+            const resp = await fetch('/api/status');
+            if (!resp.ok) return;
+            const status = await resp.json();
+            document.getElementById('val-fps').textContent = (status.fps || 0).toFixed(1);
+            document.getElementById('val-gpu').textContent = (status.gpu_ms || 0).toFixed(1);
+            document.getElementById('val-enc').textContent = (status.encode_ms || 0).toFixed(1);
+        } catch (e) {
+            // Silently ignore fetch errors
+        }
     }
 
     setConnected(state) {
         this.connected = state;
-        const label = document.getElementById('disconnected-label');
-        label.style.display = state ? 'none' : 'inline';
+        document.getElementById('disconnected-label').style.display = state ? 'none' : 'inline';
     }
 
     scheduleReconnect() {
@@ -587,7 +267,7 @@ class PolarisClient {
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             console.log('Attempting reconnect...');
-            this.connect();
+            this.connectWebRTC();
         }, 3000);
     }
 
@@ -601,60 +281,27 @@ class PolarisClient {
     setupModeButtons() {
         const buttons = document.querySelectorAll('.mode-btn');
         buttons.forEach(btn => {
-            btn.addEventListener('click', () => {
+            btn.addEventListener('click', async () => {
                 const mode = btn.dataset.mode;
                 if (mode === this.activeMode) return;
 
-                // Update active state
                 buttons.forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 this.activeMode = mode;
 
-                // Send command to control WS
-                if (this.controlWs && this.controlWs.readyState === WebSocket.OPEN) {
-                    this.controlWs.send(JSON.stringify({
-                        cmd: 'set_mode',
-                        mode: mode,
-                    }));
+                try {
+                    await fetch('/api/mode', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ mode: mode }),
+                    });
+                } catch (e) {
+                    console.warn('Mode switch failed:', e);
                 }
             });
         });
     }
-
-    setupResize() {
-        window.addEventListener('resize', () => this.resizeCanvas());
-    }
-
-    resizeCanvas() {
-        if (!this.width || !this.height) return;
-
-        const headerH = 40;
-        const footerH = 44;
-        const availW = window.innerWidth;
-        const availH = window.innerHeight - headerH - footerH;
-
-        const aspect = this.width / this.height;
-        let drawW, drawH;
-
-        if (availW / availH > aspect) {
-            // Height-constrained
-            drawH = availH;
-            drawW = drawH * aspect;
-        } else {
-            // Width-constrained
-            drawW = availW;
-            drawH = drawW / aspect;
-        }
-
-        this.canvas.style.width = Math.round(drawW) + 'px';
-        this.canvas.style.height = Math.round(drawH) + 'px';
-        this.canvas.style.marginTop = headerH + 'px';
-    }
 }
-
-// ---------------------------------------------------------------------------
-// Bootstrap
-// ---------------------------------------------------------------------------
 
 document.addEventListener('DOMContentLoaded', () => {
     const client = new PolarisClient();

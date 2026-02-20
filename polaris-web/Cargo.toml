@@ -12,12 +12,12 @@ cuda = ["dep:polaris-cuda", "dep:cudarc"]
 polaris-core = { path = "../polaris-core" }
 polaris-cuda = { path = "../polaris-cuda", optional = true }
 cudarc = { version = "0.16", features = ["cuda-12050", "nvrtc"], optional = true }
-axum = { version = "0.8", features = ["ws"] }
+axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-turbojpeg = "1"
-bytes = "1"
+str0m = "0.11"
+openh264 = "0.9"
 log = "0.4"
 env_logger = "0.11"
