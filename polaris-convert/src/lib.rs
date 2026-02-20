@@ -4,7 +4,7 @@ pub mod polraw;
 pub mod render;
 pub mod export;
 
-use polraw::{PolrawHeader, extract_frame};
+use polraw::PolrawHeader;
 use render::ViewMode;
 
 #[wasm_bindgen]
@@ -12,18 +12,20 @@ pub fn version() -> String {
     "polaris-convert 0.1.0".into()
 }
 
+/// Header-only polraw handle. The file data stays in JS memory;
+/// only individual frame pixel data is passed to WASM per render call.
 #[wasm_bindgen]
 pub struct PolrawFile {
     header: PolrawHeader,
-    data: Vec<u8>,
 }
 
 #[wasm_bindgen]
 impl PolrawFile {
+    /// Parse just the 40-byte header. Pass only the first 40+ bytes of the file.
     #[wasm_bindgen(constructor)]
-    pub fn from_bytes(data: Vec<u8>) -> Result<PolrawFile, String> {
-        let header = PolrawHeader::parse(&data)?;
-        Ok(Self { header, data })
+    pub fn from_header(header_bytes: &[u8]) -> Result<PolrawFile, String> {
+        let header = PolrawHeader::parse(header_bytes)?;
+        Ok(Self { header })
     }
 
     pub fn width(&self) -> u32 { self.header.width }
@@ -39,38 +41,52 @@ impl PolrawFile {
         if mode == 0 { self.header.height } else { self.header.height / 2 }
     }
 
-    pub fn render_frame(&mut self, index: u64, mode: u8) -> Vec<u8> {
-        let frame = match extract_frame(&self.data, &self.header, index) {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
-        };
+    /// File header size in bytes (40).
+    pub fn header_size(&self) -> u32 { 40 }
+
+    /// Total bytes per frame entry (16-byte frame header + pixel data).
+    pub fn frame_stride(&self) -> u32 { self.header.frame_total_size() as u32 }
+
+    /// Size of just the pixel data per frame (width * height * bpp).
+    pub fn frame_pixel_size(&self) -> u32 { self.header.frame_data_size() as u32 }
+
+    /// Render one frame from its raw pixel data. Pass only the pixel bytes
+    /// (not the 16-byte per-frame header). Returns RGBA8.
+    pub fn render_frame_data(&self, pixel_data: &[u8], mode: u8) -> Vec<u8> {
+        let frame = polaris_core::frame::Frame::new(
+            pixel_data.to_vec(),
+            self.header.width,
+            self.header.height,
+            self.header.pixel_format(),
+            0, 0,
+        );
         render::render_frame(&frame, ViewMode::from_u8(mode))
     }
 
-    pub fn export_png(&mut self, index: u64, mode: u8) -> Vec<u8> {
-        let frame = match extract_frame(&self.data, &self.header, index) {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
-        };
+    /// Export one frame as PNG. Pass only the pixel bytes.
+    pub fn export_png_data(&self, pixel_data: &[u8], mode: u8) -> Vec<u8> {
+        let frame = polaris_core::frame::Frame::new(
+            pixel_data.to_vec(),
+            self.header.width,
+            self.header.height,
+            self.header.pixel_format(),
+            0, 0,
+        );
         let (rgba, w, h) = render::render_frame_sized(&frame, ViewMode::from_u8(mode));
         export::encode_png(&rgba, w, h).unwrap_or_default()
     }
 
-    pub fn export_jpeg(&mut self, index: u64, mode: u8, quality: u8) -> Vec<u8> {
-        let frame = match extract_frame(&self.data, &self.header, index) {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
-        };
+    /// Export one frame as JPEG. Pass only the pixel bytes.
+    pub fn export_jpeg_data(&self, pixel_data: &[u8], mode: u8, quality: u8) -> Vec<u8> {
+        let frame = polaris_core::frame::Frame::new(
+            pixel_data.to_vec(),
+            self.header.width,
+            self.header.height,
+            self.header.pixel_format(),
+            0, 0,
+        );
         let (rgba, w, h) = render::render_frame_sized(&frame, ViewMode::from_u8(mode));
         export::encode_jpeg(&rgba, w, h, quality).unwrap_or_default()
-    }
-
-    pub fn frame_timestamp_ns(&self, index: u64) -> f64 {
-        let frame = match extract_frame(&self.data, &self.header, index) {
-            Ok(f) => f,
-            Err(_) => return 0.0,
-        };
-        frame.timestamp_ns as f64
     }
 }
 
@@ -146,6 +162,7 @@ impl RawCapture {
 mod tests {
     use super::*;
 
+    /// Build a test polraw file, returning (full_file_bytes, pixel_data_for_each_frame).
     fn make_test_polraw_bytes() -> Vec<u8> {
         let mut data = Vec::new();
         data.extend_from_slice(b"POLARIS_RAW\0");
@@ -173,26 +190,35 @@ mod tests {
         data
     }
 
+    fn frame_pixel_data<'a>(file: &'a [u8], f: &PolrawFile, index: usize) -> &'a [u8] {
+        let stride = f.frame_stride() as usize;
+        let px_size = f.frame_pixel_size() as usize;
+        let offset = 40 + index * stride + 16; // header + frame_header(16)
+        &file[offset..offset + px_size]
+    }
+
     #[test]
     fn test_polraw_file_api() {
-        let bytes = make_test_polraw_bytes();
-        let mut f = PolrawFile::from_bytes(bytes).unwrap();
+        let file = make_test_polraw_bytes();
+        let f = PolrawFile::from_header(&file[..40]).unwrap();
         assert_eq!(f.width(), 4);
         assert_eq!(f.height(), 4);
         assert_eq!(f.frame_count(), 3);
+        assert_eq!(f.frame_stride(), 32); // 16 + 4*4*1
+        assert_eq!(f.frame_pixel_size(), 16); // 4*4*1
 
-        let rgba = f.render_frame(0, 0); // Raw mode
+        let rgba = f.render_frame_data(frame_pixel_data(&file, &f, 0), 0); // Raw
         assert_eq!(rgba.len(), 4 * 4 * 4); // full res
 
-        let rgba = f.render_frame(1, 6); // AoLP mode
+        let rgba = f.render_frame_data(frame_pixel_data(&file, &f, 1), 6); // AoLP
         assert_eq!(rgba.len(), 2 * 2 * 4); // half res
     }
 
     #[test]
     fn test_polraw_export() {
-        let bytes = make_test_polraw_bytes();
-        let mut f = PolrawFile::from_bytes(bytes).unwrap();
-        let png = f.export_png(0, 1);
+        let file = make_test_polraw_bytes();
+        let f = PolrawFile::from_header(&file[..40]).unwrap();
+        let png = f.export_png_data(frame_pixel_data(&file, &f, 0), 1);
         assert!(!png.is_empty());
         assert_eq!(&png[1..4], b"PNG");
     }

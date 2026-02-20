@@ -600,8 +600,9 @@ import init, { PolrawFile, RawCapture } from './pkg/polaris_convert.js';
 class PolarisConvert {
     constructor() {
         // File state
-        this.polraw = null;       // PolrawFile instance
+        this.polraw = null;       // PolrawFile instance (header-only)
         this.capture = null;      // RawCapture instance
+        this.fileBuffer = null;   // ArrayBuffer kept in JS memory (not WASM)
         this.fileName = '';
         this.isPolraw = false;
 
@@ -730,11 +731,13 @@ class PolarisConvert {
 
         try {
             const arrayBuffer = await file.arrayBuffer();
-            const bytes = new Uint8Array(arrayBuffer);
 
             if (ext === 'polraw') {
-                this.showLoading('Parsing polraw...');
-                this.polraw = new PolrawFile(bytes);
+                this.showLoading('Parsing polraw header...');
+                // Only pass the 40-byte header to WASM — file stays in JS memory
+                const headerBytes = new Uint8Array(arrayBuffer, 0, Math.min(40, arrayBuffer.byteLength));
+                this.polraw = new PolrawFile(headerBytes);
+                this.fileBuffer = arrayBuffer;
                 this.capture = null;
                 this.isPolraw = true;
                 this.totalFrames = Number(this.polraw.frame_count());
@@ -750,10 +753,12 @@ class PolarisConvert {
                 this.dom.btnExportVideo.style.display = '';
                 this.updateFrameInfo();
             } else {
-                // TIFF
+                // TIFF — single frame, small enough to copy into WASM
                 this.showLoading('Parsing TIFF...');
+                const bytes = new Uint8Array(arrayBuffer);
                 this.capture = new RawCapture(bytes);
                 this.polraw = null;
+                this.fileBuffer = null;
                 this.isPolraw = false;
                 this.totalFrames = 1;
                 this.currentFrame = 0;
@@ -777,21 +782,39 @@ class PolarisConvert {
     }
 
     computeFrameRate() {
-        if (!this.polraw || this.totalFrames < 2) {
+        if (!this.polraw || !this.fileBuffer || this.totalFrames < 2) {
             this.frameDurationMs = 48;
             return;
         }
 
-        // Sample a few timestamp deltas to estimate frame rate
+        // Read timestamps directly from JS ArrayBuffer (little-endian u64 at frame header)
+        const stride = this.polraw.frame_stride();
         const sampleCount = Math.min(10, this.totalFrames - 1);
         let totalDeltaNs = 0;
         for (let i = 0; i < sampleCount; i++) {
-            const t0 = this.polraw.frame_timestamp_ns(BigInt(i));
-            const t1 = this.polraw.frame_timestamp_ns(BigInt(i + 1));
+            const t0 = this.readTimestampNs(i);
+            const t1 = this.readTimestampNs(i + 1);
             totalDeltaNs += (t1 - t0);
         }
         const avgDeltaNs = totalDeltaNs / sampleCount;
         this.frameDurationMs = Math.max(16, avgDeltaNs / 1_000_000); // at least ~60fps cap
+    }
+
+    /// Read timestamp_ns for frame at given index directly from the JS ArrayBuffer.
+    readTimestampNs(index) {
+        const stride = this.polraw.frame_stride();
+        const offset = 40 + index * stride; // 40-byte file header + frame index * stride
+        const view = new DataView(this.fileBuffer, offset, 8);
+        // timestamp_ns is a little-endian u64; read as BigInt then convert to Number
+        return Number(view.getBigUint64(0, true));
+    }
+
+    /// Get the pixel data slice for a given frame index from the JS ArrayBuffer.
+    getFramePixelData(index) {
+        const stride = this.polraw.frame_stride();
+        const pixelSize = this.polraw.frame_pixel_size();
+        const offset = 40 + index * stride + 16; // file header + frame header (16 bytes)
+        return new Uint8Array(this.fileBuffer, offset, pixelSize);
     }
 
     // ---- Rendering ----
@@ -799,11 +822,11 @@ class PolarisConvert {
     renderCurrentFrame() {
         let rgba, outW, outH;
 
-        if (this.isPolraw && this.polraw) {
-            const idx = BigInt(this.currentFrame);
+        if (this.isPolraw && this.polraw && this.fileBuffer) {
+            const pixelData = this.getFramePixelData(this.currentFrame);
             outW = this.polraw.output_width(this.currentMode);
             outH = this.polraw.output_height(this.currentMode);
-            rgba = this.polraw.render_frame(idx, this.currentMode);
+            rgba = this.polraw.render_frame_data(pixelData, this.currentMode);
         } else if (this.capture) {
             outW = this.capture.output_width(this.currentMode);
             outH = this.capture.output_height(this.currentMode);
@@ -934,8 +957,9 @@ class PolarisConvert {
         let pngBytes;
 
         try {
-            if (this.isPolraw && this.polraw) {
-                pngBytes = this.polraw.export_png(BigInt(this.currentFrame), this.currentMode);
+            if (this.isPolraw && this.polraw && this.fileBuffer) {
+                const pixelData = this.getFramePixelData(this.currentFrame);
+                pngBytes = this.polraw.export_png_data(pixelData, this.currentMode);
             } else if (this.capture) {
                 pngBytes = this.capture.export_png(this.currentMode);
             } else {
@@ -956,8 +980,9 @@ class PolarisConvert {
         const quality = 90;
 
         try {
-            if (this.isPolraw && this.polraw) {
-                jpegBytes = this.polraw.export_jpeg(BigInt(this.currentFrame), this.currentMode, quality);
+            if (this.isPolraw && this.polraw && this.fileBuffer) {
+                const pixelData = this.getFramePixelData(this.currentFrame);
+                jpegBytes = this.polraw.export_jpeg_data(pixelData, this.currentMode, quality);
             } else if (this.capture) {
                 jpegBytes = this.capture.export_jpeg(this.currentMode, quality);
             } else {
@@ -1034,11 +1059,11 @@ class PolarisConvert {
             for (let i = 0; i < frameCount; i++) {
                 if (this.cancelExport) break;
 
-                // Render frame to canvas
-                const idx = BigInt(i);
+                // Render frame to canvas — slice pixel data from JS buffer
+                const pixelData = this.getFramePixelData(i);
                 const outW = this.polraw.output_width(this.currentMode);
                 const outH = this.polraw.output_height(this.currentMode);
-                const rgba = this.polraw.render_frame(idx, this.currentMode);
+                const rgba = this.polraw.render_frame_data(pixelData, this.currentMode);
 
                 this.canvas.width = outW;
                 this.canvas.height = outH;
@@ -1107,6 +1132,9 @@ class PolarisConvert {
             this.capture.free();
             this.capture = null;
         }
+
+        // Release JS file buffer
+        this.fileBuffer = null;
 
         // Reset state
         this.isPolraw = false;
