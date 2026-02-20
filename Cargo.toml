@@ -5,6 +5,7 @@ members = [
     "polaris-cuda",
     "polaris-ui",
     "polaris-web",
+    "polaris-convert",
 ]
 resolver = "2"
 

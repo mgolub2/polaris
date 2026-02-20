@@ -8,6 +8,6 @@ default = ["aravis-backend"]
 aravis-backend = ["polaris-core/aravis-backend"]
 
 [dependencies]
-polaris-core = { path = "../polaris-core" }
+polaris-core = { path = "../polaris-core", default-features = false }
 thiserror = "2"
 log = "0.4"
