@@ -301,22 +301,24 @@ impl CameraBackend for AravisBackend {
             while !stop.load(Ordering::Relaxed) {
                 // 500ms timeout so we check stop_flag periodically
                 if let Some(buffer) = stream.timeout_pop_buffer(500_000) {
-                    if buffer.status() == aravis::BufferStatus::Success {
-                        let data = buffer_data_copy(&buffer);
-                        let frame = Frame::new(
-                            data,
-                            w,
-                            h,
-                            our_format,
-                            buffer.timestamp() as u64,
-                            frame_id,
-                        );
+                    let success = buffer.status() == aravis::BufferStatus::Success;
+                    let timestamp = buffer.timestamp() as u64;
+
+                    // Reclaim the leaked Box<[u8]> backing data to prevent
+                    // memory leak.  new_leaked_image uses std::mem::forget;
+                    // into_boxed_slice takes ownership back so the data is
+                    // freed when the Vec/Box drops.
+                    let data = Vec::from(unsafe { buffer.into_boxed_slice() });
+
+                    if success {
+                        let frame = Frame::new(data, w, h, our_format, timestamp, frame_id);
                         frame_id += 1;
                         if tx.send(frame).is_err() {
                             break;
                         }
                     }
-                    // Return buffer for reuse
+
+                    // Push a fresh buffer for the next capture
                     stream.push_buffer(make_buffer());
                 }
             }
@@ -356,11 +358,3 @@ impl CameraBackend for AravisBackend {
     }
 }
 
-/// Copy the raw image data out of an aravis Buffer.
-fn buffer_data_copy(buffer: &aravis::Buffer) -> Vec<u8> {
-    let (ptr, len) = buffer.data();
-    if ptr.is_null() || len == 0 {
-        return Vec::new();
-    }
-    unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }.to_vec()
-}
