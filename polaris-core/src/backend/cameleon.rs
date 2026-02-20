@@ -52,6 +52,14 @@ impl CameraBackend for CameleonBackend {
         Err(PolarisError::BackendNotAvailable("cameleon".into()))
     }
 
+    fn set_auto_exposure(&mut self, _enabled: bool) -> Result<()> {
+        Err(PolarisError::BackendNotAvailable("cameleon".into()))
+    }
+
+    fn auto_exposure(&self) -> Result<bool> {
+        Err(PolarisError::BackendNotAvailable("cameleon".into()))
+    }
+
     fn set_resolution(&mut self, _width: u32, _height: u32) -> Result<()> {
         Err(PolarisError::BackendNotAvailable("cameleon".into()))
     }

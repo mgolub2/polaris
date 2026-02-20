@@ -2,151 +2,516 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>POLARIS</title>
 <style>
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+    --accent: #64B4FF;
+    --accent-dim: rgba(100, 180, 255, 0.15);
+    --accent-mid: rgba(100, 180, 255, 0.35);
+    --red: #FF4444;
+    --red-dim: rgba(255, 68, 68, 0.15);
+    --surface: rgba(255, 255, 255, 0.04);
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --text-dim: #888888;
+    --text-mid: #aaaaaa;
+    --font: 'SF Mono', 'Menlo', 'Monaco', 'Cascadia Code', 'Consolas', 'Liberation Mono', monospace;
+    --safe-b: env(safe-area-inset-bottom, 0px);
+}
 
 html, body {
     width: 100%; height: 100%;
     overflow: hidden;
     background: #000;
-    color: #fff;
-    font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', monospace;
-    font-size: 13px;
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12px;
     user-select: none;
     -webkit-user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
-#header {
+/* ── Top Bar ── */
+#topbar {
     position: fixed;
     top: 0; left: 0; right: 0;
-    height: 40px;
-    background: rgba(0, 0, 0, 0.85);
+    height: 36px;
+    background: rgba(0, 0, 0, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
-    padding: 0 16px;
-    gap: 20px;
-    z-index: 10;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 0 12px;
+    gap: 16px;
+    z-index: 20;
+    border-bottom: 1px solid var(--border);
 }
 
-#header .logo {
-    font-size: 15px;
+.logo {
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 3px;
-    color: #fff;
+    letter-spacing: 4px;
+    color: var(--text);
+    flex-shrink: 0;
 }
 
-#header .stat {
-    color: #aaa;
-    font-size: 12px;
+.topbar-stats {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
 }
 
-#header .stat .val {
-    color: #fff;
+.stat {
+    color: var(--text-dim);
+    font-size: 11px;
+    white-space: nowrap;
 }
 
-#header .format-badge {
+.stat .v {
+    color: var(--text-mid);
+    font-variant-numeric: tabular-nums;
+}
+
+.badge {
     margin-left: auto;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 3px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    flex-shrink: 0;
+}
+
+.badge.rec {
+    background: var(--red-dim);
+    color: var(--red);
+    animation: pulse-badge 1s ease-in-out infinite;
+}
+
+@keyframes pulse-badge {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}
+
+#disconnect-indicator {
+    color: var(--red);
     font-size: 11px;
     font-weight: 600;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    padding: 2px 8px;
-    border-radius: 3px;
-    background: rgba(100, 180, 255, 0.15);
-    color: #64B4FF;
+    display: none;
 }
 
-#header .disconnected {
-    color: #ff6464;
-    font-size: 12px;
-    font-weight: 600;
-}
-
-#viewport-container {
+/* ── Video Viewport ── */
+#viewport-wrap {
     position: fixed;
-    top: 40px; left: 0; right: 0; bottom: 44px;
+    top: 36px; left: 0; right: 0; bottom: 88px;
     display: flex;
     align-items: center;
     justify-content: center;
     background: #000;
+}
+
+#viewport-wrap.drawer-open {
+    bottom: 280px;
 }
 
 #viewport {
     display: block;
-    background: #000;
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #000;
 }
 
-#footer {
+/* ── Bottom Controls ── */
+#bottombar {
     position: fixed;
     bottom: 0; left: 0; right: 0;
-    height: 44px;
-    background: rgba(0, 0, 0, 0.85);
+    z-index: 20;
+    background: rgba(0, 0, 0, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border);
+    padding-bottom: var(--safe-b);
+}
+
+/* Action row: REC, Capture, Settings */
+#action-row {
+    display: flex;
+    align-items: center;
+    height: 48px;
+    padding: 0 10px;
+    gap: 8px;
+}
+
+.action-btn {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 0 16px;
-    z-index: 10;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.mode-btn {
-    background: none;
-    border: 1px solid #444;
-    color: #888;
-    font-family: inherit;
-    font-size: 12px;
+    height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-mid);
+    font-family: var(--font);
+    font-size: 11px;
     font-weight: 500;
-    padding: 5px 12px;
-    border-radius: 4px;
+    letter-spacing: 0.5px;
     cursor: pointer;
     transition: all 0.15s ease;
     outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    flex-shrink: 0;
 }
 
-.mode-btn:hover {
-    color: #ccc;
-    border-color: #666;
+.action-btn:active {
+    transform: scale(0.96);
+}
+
+.action-btn .icon {
+    font-size: 14px;
+    line-height: 1;
+}
+
+#btn-rec {
+    border-color: rgba(255, 68, 68, 0.3);
+}
+
+#btn-rec.recording {
+    background: var(--red-dim);
+    border-color: var(--red);
+    color: var(--red);
+}
+
+#btn-rec.recording .dot {
+    animation: pulse-dot 1s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+}
+
+#btn-capture {
+    border-color: rgba(100, 180, 255, 0.3);
+}
+
+#btn-capture:active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+#btn-capture.flash {
+    background: var(--accent-mid);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.spacer { flex: 1; }
+
+#btn-settings {
+    width: 36px;
+    padding: 0;
+}
+
+#btn-settings.open {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* Mode row */
+#mode-row {
+    display: flex;
+    align-items: center;
+    height: 40px;
+    padding: 0 8px;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+#mode-row::-webkit-scrollbar { display: none; }
+
+.mode-btn {
+    flex-shrink: 0;
+    height: 30px;
+    padding: 0 11px;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-dim);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.12s ease;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    white-space: nowrap;
+}
+
+.mode-btn:active {
+    transform: scale(0.95);
 }
 
 .mode-btn.active {
-    color: #64B4FF;
-    border-color: #64B4FF;
-    background: rgba(100, 180, 255, 0.1);
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-dim);
+}
+
+/* ── Settings Drawer ── */
+#settings-drawer {
+    position: fixed;
+    left: 0; right: 0;
+    bottom: 0;
+    z-index: 15;
+    background: rgba(8, 8, 12, 0.96);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border);
+    padding: 16px 16px calc(92px + var(--safe-b));
+    transform: translateY(100%);
+    transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    max-height: 50vh;
+    overflow-y: auto;
+}
+
+#settings-drawer.open {
+    transform: translateY(0);
+}
+
+.drawer-handle {
+    width: 36px;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 2px;
+    margin: 0 auto 16px;
+}
+
+/* Slider controls */
+.control-group {
+    margin-bottom: 16px;
+}
+
+.control-group:last-child {
+    margin-bottom: 0;
+}
+
+.control-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.control-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+}
+
+.control-value {
+    font-size: 12px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.control-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+/* Toggle button for auto-exposure */
+.toggle-btn {
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text-dim);
+    font-family: var(--font);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    flex-shrink: 0;
+}
+
+.toggle-btn.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* Custom range slider */
+input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 32px;
+    background: transparent;
+    cursor: pointer;
+    flex: 1;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+    height: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #000;
+    margin-top: -9px;
+    box-shadow: 0 0 0 1px rgba(100, 180, 255, 0.3);
+}
+
+input[type="range"]::-moz-range-track {
+    height: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+    border: none;
+}
+
+input[type="range"]::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #000;
+    box-shadow: 0 0 0 1px rgba(100, 180, 255, 0.3);
+}
+
+input[type="range"]:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+/* Range labels */
+.range-limits {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 2px;
+}
+
+.range-limit {
+    font-size: 9px;
+    color: rgba(255, 255, 255, 0.2);
+    font-variant-numeric: tabular-nums;
 }
 </style>
 </head>
 <body>
 
-<div id="header">
+<!-- Top Bar -->
+<div id="topbar">
     <span class="logo">POLARIS</span>
-    <span class="stat" id="stat-fps"><span class="val" id="val-fps">--</span> fps</span>
-    <span class="stat">GPU <span class="val" id="val-gpu">--</span>ms</span>
-    <span class="stat">Enc <span class="val" id="val-enc">--</span>ms</span>
-    <span class="disconnected" id="disconnected-label" style="display:none">Disconnected</span>
-    <span class="format-badge" id="format-badge">WebRTC</span>
+    <div class="topbar-stats">
+        <span class="stat"><span class="v" id="v-fps">--</span> fps</span>
+        <span class="stat"><span class="v" id="v-res">--</span></span>
+        <span class="stat">Exp <span class="v" id="v-exp">--</span></span>
+        <span class="stat">GPU <span class="v" id="v-gpu">--</span>ms</span>
+    </div>
+    <span id="disconnect-indicator">NO SIGNAL</span>
+    <span class="badge" id="status-badge">H264</span>
 </div>
 
-<div id="viewport-container">
+<!-- Video -->
+<div id="viewport-wrap">
     <video id="viewport" autoplay playsinline muted></video>
 </div>
 
-<div id="footer">
-    <button class="mode-btn active" data-mode="raw">Raw</button>
-    <button class="mode-btn" data-mode="intensity">S0</button>
-    <button class="mode-btn" data-mode="pol0">P0</button>
-    <button class="mode-btn" data-mode="pol45">P45</button>
-    <button class="mode-btn" data-mode="pol90">P90</button>
-    <button class="mode-btn" data-mode="pol135">P135</button>
-    <button class="mode-btn" data-mode="aolp">AoLP</button>
-    <button class="mode-btn" data-mode="dolp">DoLP</button>
-    <button class="mode-btn" data-mode="quad">Quad</button>
+<!-- Settings Drawer (behind bottom bar) -->
+<div id="settings-drawer">
+    <div class="drawer-handle"></div>
+
+    <div class="control-group">
+        <div class="control-header">
+            <span class="control-label">Exposure</span>
+            <span class="control-value" id="exp-value">10.0 ms</span>
+        </div>
+        <div class="control-row">
+            <input type="range" id="slider-exp" min="0" max="1000" value="500">
+            <button class="toggle-btn" id="btn-auto-exp">AUTO</button>
+        </div>
+        <div class="range-limits">
+            <span class="range-limit" id="exp-min">0.1ms</span>
+            <span class="range-limit" id="exp-max">1000ms</span>
+        </div>
+    </div>
+
+    <div class="control-group">
+        <div class="control-header">
+            <span class="control-label">Gain</span>
+            <span class="control-value" id="gain-value">0.0 dB</span>
+        </div>
+        <div class="control-row">
+            <input type="range" id="slider-gain" min="0" max="480" value="0" step="1">
+        </div>
+        <div class="range-limits">
+            <span class="range-limit" id="gain-min">0 dB</span>
+            <span class="range-limit" id="gain-max">48 dB</span>
+        </div>
+    </div>
+</div>
+
+<!-- Bottom Bar -->
+<div id="bottombar">
+    <div id="action-row">
+        <button class="action-btn" id="btn-rec">
+            <span class="dot" style="color:var(--red);">&#9679;</span>
+            <span>REC</span>
+        </button>
+        <button class="action-btn" id="btn-capture">
+            <span class="icon">&#9673;</span>
+            <span>Capture</span>
+        </button>
+        <div class="spacer"></div>
+        <button class="action-btn" id="btn-settings">
+            <span class="icon">&#9881;</span>
+        </button>
+    </div>
+    <div id="mode-row">
+        <button class="mode-btn active" data-mode="raw">Raw</button>
+        <button class="mode-btn" data-mode="intensity">S0</button>
+        <button class="mode-btn" data-mode="pol0">P0</button>
+        <button class="mode-btn" data-mode="pol45">P45</button>
+        <button class="mode-btn" data-mode="pol90">P90</button>
+        <button class="mode-btn" data-mode="pol135">P135</button>
+        <button class="mode-btn" data-mode="aolp">AoLP</button>
+        <button class="mode-btn" data-mode="dolp">DoLP</button>
+        <button class="mode-btn" data-mode="quad">Quad</button>
+    </div>
 </div>
 
 <script>
@@ -160,83 +525,97 @@ class PolarisClient {
         this.connected = false;
         this.reconnectTimer = null;
         this.statusTimer = null;
+        this.drawerOpen = false;
+        this.recording = false;
+        this.autoExposure = false;
+
+        // Camera param ranges (populated from /api/params)
+        this.expRange = [100, 1000000];
+        this.gainRange = [0, 48];
+
+        // Debounce timers for sliders
+        this._expTimeout = null;
+        this._gainTimeout = null;
+        // Track if user is dragging a slider
+        this._expDragging = false;
+        this._gainDragging = false;
     }
 
     async start() {
         this.setupModeButtons();
+        this.setupActionButtons();
+        this.setupSliders();
         this.startStatusPolling();
+        await this.fetchParams();
         await this.connectWebRTC();
     }
 
+    // ── WebRTC ──
+
     async connectWebRTC() {
         this.clearReconnect();
-
-        // Clean up existing connection
-        if (this.pc) {
-            this.pc.close();
-            this.pc = null;
-        }
+        if (this.pc) { this.pc.close(); this.pc = null; }
 
         try {
-            this.pc = new RTCPeerConnection({
-                iceServers: [],
-                bundlePolicy: 'max-bundle',
-            });
-
-            // Add recvonly video transceiver
+            this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
             this.pc.addTransceiver('video', { direction: 'recvonly' });
 
-            // Handle incoming track
             this.pc.ontrack = (e) => {
-                console.log('Got remote track:', e.track.kind);
                 if (e.streams && e.streams[0]) {
                     this.video.srcObject = e.streams[0];
                 } else {
-                    const stream = new MediaStream([e.track]);
-                    this.video.srcObject = stream;
+                    this.video.srcObject = new MediaStream([e.track]);
                 }
                 this.setConnected(true);
             };
 
             this.pc.oniceconnectionstatechange = () => {
-                const state = this.pc.iceConnectionState;
-                console.log('ICE state:', state);
-                if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+                const s = this.pc.iceConnectionState;
+                if (s === 'disconnected' || s === 'failed' || s === 'closed') {
                     this.setConnected(false);
                     this.scheduleReconnect();
                 }
             };
 
-            // Create and set local offer
             const offer = await this.pc.createOffer();
             await this.pc.setLocalDescription(offer);
 
-            // Send offer to server, get answer
             const resp = await fetch('/api/webrtc/offer', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ type: 'offer', sdp: offer.sdp }),
             });
 
-            if (!resp.ok) {
-                const err = await resp.text();
-                throw new Error('Server rejected offer: ' + err);
-            }
-
+            if (!resp.ok) throw new Error('Server rejected offer');
             const answer = await resp.json();
             await this.pc.setRemoteDescription(new RTCSessionDescription({
-                type: 'answer',
-                sdp: answer.sdp,
+                type: 'answer', sdp: answer.sdp,
             }));
-
-            console.log('WebRTC SDP exchange complete');
-
         } catch (e) {
-            console.error('WebRTC connect failed:', e);
+            console.error('WebRTC failed:', e);
             this.setConnected(false);
             this.scheduleReconnect();
         }
     }
+
+    setConnected(state) {
+        this.connected = state;
+        document.getElementById('disconnect-indicator').style.display = state ? 'none' : 'inline';
+    }
+
+    scheduleReconnect() {
+        if (this.reconnectTimer) return;
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connectWebRTC();
+        }, 3000);
+    }
+
+    clearReconnect() {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    }
+
+    // ── Status Polling ──
 
     startStatusPolling() {
         if (this.statusTimer) clearInterval(this.statusTimer);
@@ -247,36 +626,284 @@ class PolarisClient {
         try {
             const resp = await fetch('/api/status');
             if (!resp.ok) return;
-            const status = await resp.json();
-            document.getElementById('val-fps').textContent = (status.fps || 0).toFixed(1);
-            document.getElementById('val-gpu').textContent = (status.gpu_ms || 0).toFixed(1);
-            document.getElementById('val-enc').textContent = (status.encode_ms || 0).toFixed(1);
-        } catch (e) {
-            // Silently ignore fetch errors
+            const s = await resp.json();
+
+            document.getElementById('v-fps').textContent = (s.fps || 0).toFixed(1);
+            document.getElementById('v-gpu').textContent = (s.gpu_ms || 0).toFixed(1);
+
+            if (s.width && s.height) {
+                document.getElementById('v-res').textContent = s.width + '\u00d7' + s.height;
+            }
+
+            // Update exposure display from camera readback
+            if (s.exposure_us != null && !this._expDragging) {
+                const ms = s.exposure_us / 1000;
+                document.getElementById('v-exp').textContent = this.formatExp(s.exposure_us);
+                document.getElementById('exp-value').textContent = this.formatExp(s.exposure_us);
+                this.setExpSliderValue(s.exposure_us);
+            }
+
+            if (s.gain_db != null && !this._gainDragging) {
+                document.getElementById('gain-value').textContent = s.gain_db.toFixed(1) + ' dB';
+                document.getElementById('slider-gain').value = Math.round(s.gain_db * 10);
+            }
+
+            if (s.auto_exposure != null && s.auto_exposure !== this.autoExposure) {
+                this.autoExposure = s.auto_exposure;
+                this.updateAutoExpUI();
+            }
+
+            // Recording state from server
+            if (s.recording != null && s.recording !== this.recording) {
+                this.recording = s.recording;
+                this.updateRecUI();
+            }
+
+            // Update status badge
+            const badge = document.getElementById('status-badge');
+            if (this.recording) {
+                badge.textContent = 'REC';
+                badge.className = 'badge rec';
+            } else {
+                badge.textContent = 'H264';
+                badge.className = 'badge';
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    formatExp(us) {
+        if (us >= 1000000) return (us / 1000000).toFixed(1) + ' s';
+        if (us >= 1000) return (us / 1000).toFixed(1) + ' ms';
+        return us.toFixed(0) + ' \u00b5s';
+    }
+
+    // ── Params ──
+
+    async fetchParams() {
+        try {
+            const resp = await fetch('/api/params');
+            if (!resp.ok) return;
+            const p = await resp.json();
+
+            if (p.exposure_range) {
+                this.expRange = p.exposure_range;
+                document.getElementById('exp-min').textContent = this.formatExp(p.exposure_range[0]);
+                document.getElementById('exp-max').textContent = this.formatExp(p.exposure_range[1]);
+            }
+            if (p.gain_range) {
+                this.gainRange = p.gain_range;
+                const slider = document.getElementById('slider-gain');
+                slider.min = Math.round(p.gain_range[0] * 10);
+                slider.max = Math.round(p.gain_range[1] * 10);
+                document.getElementById('gain-min').textContent = p.gain_range[0].toFixed(0) + ' dB';
+                document.getElementById('gain-max').textContent = p.gain_range[1].toFixed(0) + ' dB';
+            }
+            if (p.exposure_us != null) {
+                this.setExpSliderValue(p.exposure_us);
+                document.getElementById('exp-value').textContent = this.formatExp(p.exposure_us);
+                document.getElementById('v-exp').textContent = this.formatExp(p.exposure_us);
+            }
+            if (p.gain_db != null) {
+                document.getElementById('slider-gain').value = Math.round(p.gain_db * 10);
+                document.getElementById('gain-value').textContent = p.gain_db.toFixed(1) + ' dB';
+            }
+            if (p.auto_exposure != null) {
+                this.autoExposure = p.auto_exposure;
+                this.updateAutoExpUI();
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    // ── Logarithmic exposure slider mapping ──
+    // Maps slider 0-1000 to exposure range logarithmically
+
+    expSliderToUs(val) {
+        const t = val / 1000;
+        const logMin = Math.log(this.expRange[0]);
+        const logMax = Math.log(this.expRange[1]);
+        return Math.exp(logMin + t * (logMax - logMin));
+    }
+
+    expUsToSlider(us) {
+        const logMin = Math.log(this.expRange[0]);
+        const logMax = Math.log(this.expRange[1]);
+        const t = (Math.log(us) - logMin) / (logMax - logMin);
+        return Math.round(t * 1000);
+    }
+
+    setExpSliderValue(us) {
+        document.getElementById('slider-exp').value = this.expUsToSlider(us);
+    }
+
+    // ── Sliders ──
+
+    setupSliders() {
+        const expSlider = document.getElementById('slider-exp');
+        const gainSlider = document.getElementById('slider-gain');
+
+        // Track drag state for exposure
+        expSlider.addEventListener('pointerdown', () => { this._expDragging = true; });
+        expSlider.addEventListener('pointerup', () => { this._expDragging = false; });
+        expSlider.addEventListener('pointercancel', () => { this._expDragging = false; });
+
+        expSlider.addEventListener('input', () => {
+            const us = this.expSliderToUs(parseInt(expSlider.value));
+            document.getElementById('exp-value').textContent = this.formatExp(us);
+            document.getElementById('v-exp').textContent = this.formatExp(us);
+
+            clearTimeout(this._expTimeout);
+            this._expTimeout = setTimeout(() => {
+                this.setExposure(us);
+            }, 80);
+        });
+
+        // Track drag state for gain
+        gainSlider.addEventListener('pointerdown', () => { this._gainDragging = true; });
+        gainSlider.addEventListener('pointerup', () => { this._gainDragging = false; });
+        gainSlider.addEventListener('pointercancel', () => { this._gainDragging = false; });
+
+        gainSlider.addEventListener('input', () => {
+            const db = parseInt(gainSlider.value) / 10;
+            document.getElementById('gain-value').textContent = db.toFixed(1) + ' dB';
+
+            clearTimeout(this._gainTimeout);
+            this._gainTimeout = setTimeout(() => {
+                this.setGain(db);
+            }, 80);
+        });
+
+        // Auto-exposure toggle
+        document.getElementById('btn-auto-exp').addEventListener('click', () => {
+            this.autoExposure = !this.autoExposure;
+            this.updateAutoExpUI();
+            this.setAutoExposure(this.autoExposure);
+        });
+    }
+
+    updateAutoExpUI() {
+        const btn = document.getElementById('btn-auto-exp');
+        const slider = document.getElementById('slider-exp');
+        if (this.autoExposure) {
+            btn.classList.add('active');
+            slider.disabled = true;
+        } else {
+            btn.classList.remove('active');
+            slider.disabled = false;
         }
     }
 
-    setConnected(state) {
-        this.connected = state;
-        document.getElementById('disconnected-label').style.display = state ? 'none' : 'inline';
+    async setExposure(us) {
+        try {
+            await fetch('/api/exposure', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ value: us }),
+            });
+        } catch (e) { console.warn('Set exposure failed:', e); }
     }
 
-    scheduleReconnect() {
-        if (this.reconnectTimer) return;
-        console.log('Scheduling reconnect in 3s...');
-        this.reconnectTimer = setTimeout(() => {
-            this.reconnectTimer = null;
-            console.log('Attempting reconnect...');
-            this.connectWebRTC();
-        }, 3000);
+    async setGain(db) {
+        try {
+            await fetch('/api/gain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ value: db }),
+            });
+        } catch (e) { console.warn('Set gain failed:', e); }
     }
 
-    clearReconnect() {
-        if (this.reconnectTimer) {
-            clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = null;
+    async setAutoExposure(enabled) {
+        try {
+            await fetch('/api/exposure', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ auto: enabled }),
+            });
+        } catch (e) { console.warn('Set auto exposure failed:', e); }
+    }
+
+    // ── Action Buttons ──
+
+    setupActionButtons() {
+        // Record
+        document.getElementById('btn-rec').addEventListener('click', () => {
+            if (this.recording) {
+                this.stopRecording();
+            } else {
+                this.startRecording();
+            }
+        });
+
+        // Capture
+        document.getElementById('btn-capture').addEventListener('click', () => {
+            this.capture();
+        });
+
+        // Settings drawer
+        document.getElementById('btn-settings').addEventListener('click', () => {
+            this.toggleDrawer();
+        });
+    }
+
+    async startRecording() {
+        try {
+            const resp = await fetch('/api/record/start', { method: 'POST' });
+            if (resp.ok) {
+                this.recording = true;
+                this.updateRecUI();
+            }
+        } catch (e) { console.warn('Start recording failed:', e); }
+    }
+
+    async stopRecording() {
+        try {
+            const resp = await fetch('/api/record/stop', { method: 'POST' });
+            if (resp.ok) {
+                this.recording = false;
+                this.updateRecUI();
+            }
+        } catch (e) { console.warn('Stop recording failed:', e); }
+    }
+
+    updateRecUI() {
+        const btn = document.getElementById('btn-rec');
+        if (this.recording) {
+            btn.classList.add('recording');
+        } else {
+            btn.classList.remove('recording');
         }
     }
+
+    async capture() {
+        const btn = document.getElementById('btn-capture');
+        btn.classList.add('flash');
+        setTimeout(() => btn.classList.remove('flash'), 300);
+
+        try {
+            await fetch('/api/capture', { method: 'POST' });
+        } catch (e) { console.warn('Capture failed:', e); }
+    }
+
+    toggleDrawer() {
+        this.drawerOpen = !this.drawerOpen;
+        const drawer = document.getElementById('settings-drawer');
+        const btn = document.getElementById('btn-settings');
+        const wrap = document.getElementById('viewport-wrap');
+
+        if (this.drawerOpen) {
+            drawer.classList.add('open');
+            btn.classList.add('open');
+            wrap.classList.add('drawer-open');
+            // Refresh params when opening
+            this.fetchParams();
+        } else {
+            drawer.classList.remove('open');
+            btn.classList.remove('open');
+            wrap.classList.remove('drawer-open');
+        }
+    }
+
+    // ── Mode Buttons ──
 
     setupModeButtons() {
         const buttons = document.querySelectorAll('.mode-btn');
@@ -293,19 +920,16 @@ class PolarisClient {
                     await fetch('/api/mode', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ mode: mode }),
+                        body: JSON.stringify({ mode }),
                     });
-                } catch (e) {
-                    console.warn('Mode switch failed:', e);
-                }
+                } catch (e) { console.warn('Mode switch failed:', e); }
             });
         });
     }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    const client = new PolarisClient();
-    client.start();
+    new PolarisClient().start();
 });
 </script>
 </body>

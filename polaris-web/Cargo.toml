@@ -21,3 +21,6 @@ str0m = "0.11"
 openh264 = "0.9"
 log = "0.4"
 env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+chrono = "0.4"
+dirs = "6"

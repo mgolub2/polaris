@@ -234,6 +234,25 @@ impl CameraBackend for AravisBackend {
         Ok(())
     }
 
+    fn set_auto_exposure(&mut self, enabled: bool) -> Result<()> {
+        let cam = self.cam()?;
+        let mode = if enabled {
+            aravis::Auto::Continuous
+        } else {
+            aravis::Auto::Off
+        };
+        cam.set_exposure_time_auto(mode)
+            .map_err(|e| PolarisError::Other(format!("set auto exposure: {e}")))
+    }
+
+    fn auto_exposure(&self) -> Result<bool> {
+        let cam = self.cam()?;
+        let mode = cam
+            .exposure_time_auto()
+            .map_err(|e| PolarisError::Other(format!("read auto exposure: {e}")))?;
+        Ok(matches!(mode, aravis::Auto::Continuous | aravis::Auto::Once))
+    }
+
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<()> {
         if self.streaming {
             return Err(PolarisError::Other(

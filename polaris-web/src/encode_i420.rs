@@ -1,7 +1,9 @@
-// CUDA RGBA→I420 conversion with 2x downscale.
+// CUDA RGBA→I420 conversion with configurable downscale.
 //
-// Converts RGBA8 frames to I420 (YUV 4:2:0 planar) at half resolution
-// entirely on the GPU via NVRTC. The output is suitable for H264 encoding.
+// Converts RGBA8 frames to I420 (YUV 4:2:0 planar) at a target resolution
+// entirely on the GPU via NVRTC. The scale factor (1x or 2x) is computed
+// from the ratio of input to output dimensions, so the same kernel handles
+// both 1224x1024 (pass-through) and 2448x2048 (2x downscale) inputs.
 // Uses BT.601 color matrix for RGB→YUV conversion.
 
 use std::sync::Arc;
@@ -9,13 +11,15 @@ use std::sync::Arc;
 use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions};
 
-/// CUDA C source for the RGBA→I420 downscale kernel.
+/// CUDA C source for the RGBA→I420 conversion kernel.
 ///
-/// One thread per output Y pixel. Performs 2x box-downscale averaging a 2x2
-/// block of input RGBA pixels, then converts to BT.601 YUV. Threads at even
-/// (x,y) positions also write U and V chroma planes (4:2:0 subsampling).
+/// One thread per output Y pixel. Computes the scale factor from
+/// `in_width / out_width` at runtime. When scale == 1, each output pixel
+/// maps to one input pixel (no averaging). When scale == 2, a 2x2 block
+/// of input pixels is box-averaged. Threads at even (x,y) positions also
+/// write U and V chroma planes (4:2:0 subsampling).
 const I420_KERNEL_SOURCE: &str = r#"
-extern "C" __global__ void rgba_to_i420_downscale(
+extern "C" __global__ void rgba_to_i420(
     const unsigned char * __restrict__ rgba_in,
     unsigned char * __restrict__ i420_out,
     int in_width,
@@ -28,28 +32,40 @@ extern "C" __global__ void rgba_to_i420_downscale(
 
     if (ox >= out_width || oy >= out_height) return;
 
-    // Source coordinates (2x downscale)
-    int ix = ox * 2;
-    int iy = oy * 2;
+    // Compute scale factor from input/output ratio (1 or 2)
+    int scale = in_width / out_width;
+    if (scale < 1) scale = 1;
 
-    // Average 2x2 block of RGBA input
-    int r = 0, g = 0, b = 0;
-    for (int dy = 0; dy < 2; dy++) {
-        for (int dx = 0; dx < 2; dx++) {
-            int sx = ix + dx;
-            int sy = iy + dy;
-            if (sx >= in_width)  sx = in_width - 1;
-            if (sy >= in_height) sy = in_height - 1;
+    int r, g, b;
 
-            int idx = (sy * in_width + sx) * 4;
-            r += __ldg(&rgba_in[idx + 0]);
-            g += __ldg(&rgba_in[idx + 1]);
-            b += __ldg(&rgba_in[idx + 2]);
+    if (scale == 1) {
+        // 1:1 mapping — single pixel lookup
+        int idx = (oy * in_width + ox) * 4;
+        r = __ldg(&rgba_in[idx + 0]);
+        g = __ldg(&rgba_in[idx + 1]);
+        b = __ldg(&rgba_in[idx + 2]);
+    } else {
+        // NxN box-average downscale
+        int ix = ox * scale;
+        int iy = oy * scale;
+        int ra = 0, ga = 0, ba = 0;
+        int count = scale * scale;
+        for (int dy = 0; dy < scale; dy++) {
+            for (int dx = 0; dx < scale; dx++) {
+                int sx = ix + dx;
+                int sy = iy + dy;
+                if (sx >= in_width)  sx = in_width - 1;
+                if (sy >= in_height) sy = in_height - 1;
+                int idx = (sy * in_width + sx) * 4;
+                ra += __ldg(&rgba_in[idx + 0]);
+                ga += __ldg(&rgba_in[idx + 1]);
+                ba += __ldg(&rgba_in[idx + 2]);
+            }
         }
+        r = ra / count;
+        g = ga / count;
+        b = ba / count;
     }
-    r >>= 2;
-    g >>= 2;
-    b >>= 2;
 
     // BT.601 RGB -> Y
     int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
@@ -82,32 +98,35 @@ extern "C" __global__ void rgba_to_i420_downscale(
 /// Thread block dimension for the I420 kernel (16x16 = 256 threads).
 const BLOCK_DIM: u32 = 16;
 
-/// CUDA RGBA→I420 converter with 2x downscale.
+/// CUDA RGBA→I420 converter with configurable target resolution.
 ///
 /// Compiles the conversion kernel via NVRTC at construction time and holds a
 /// pre-allocated output buffer for the I420 frame. The output dimensions are
-/// half the input in each axis (e.g., 2448x2048 → 1224x1024).
+/// fixed at construction (e.g. 1224x1024) and the kernel handles 1:1 or 2:1
+/// scaling automatically based on the input dimensions.
 pub struct I420Converter {
     stream: Arc<CudaStream>,
     kernel: CudaFunction,
     #[allow(dead_code)]
     module: Arc<CudaModule>,
     i420_buf: CudaSlice<u8>,
+    target_width: u32,
+    target_height: u32,
     out_width: u32,
     out_height: u32,
     i420_size: usize,
 }
 
 impl I420Converter {
-    /// Create a new I420 converter.
+    /// Create a new I420 converter with a fixed target output resolution.
     ///
     /// Compiles the CUDA kernel for `sm_87` (Jetson Orin Nano) and allocates
-    /// an output buffer large enough for `max_width/2 x max_height/2` I420 frames.
+    /// an output buffer for `target_width x target_height` I420 frames.
     pub fn new(
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
-        max_width: u32,
-        max_height: u32,
+        target_width: u32,
+        target_height: u32,
     ) -> Result<Self, String> {
         let opts = CompileOptions {
             arch: Some("sm_87"),
@@ -125,12 +144,10 @@ impl I420Converter {
             .map_err(|e| format!("Failed to load I420 module: {e}"))?;
 
         let kernel = module
-            .load_function("rgba_to_i420_downscale")
-            .map_err(|e| format!("Failed to load rgba_to_i420_downscale function: {e}"))?;
+            .load_function("rgba_to_i420")
+            .map_err(|e| format!("Failed to load rgba_to_i420 function: {e}"))?;
 
-        let out_w = max_width / 2;
-        let out_h = max_height / 2;
-        let max_i420_size = Self::i420_size_for(out_w, out_h);
+        let max_i420_size = Self::i420_size_for(target_width, target_height);
 
         let i420_buf = stream
             .alloc_zeros::<u8>(max_i420_size)
@@ -141,6 +158,8 @@ impl I420Converter {
             kernel,
             module,
             i420_buf,
+            target_width,
+            target_height,
             out_width: 0,
             out_height: 0,
             i420_size: 0,
@@ -153,10 +172,11 @@ impl I420Converter {
         (width as usize) * (height as usize) * 3 / 2
     }
 
-    /// Convert an RGBA8 GPU buffer to I420 with 2x downscale.
+    /// Convert an RGBA8 GPU buffer to I420 at the target resolution.
     ///
     /// `rgba_buf` contains `in_width * in_height * 4` bytes of RGBA8 data.
-    /// Output is `in_width/2 x in_height/2` I420 planar data.
+    /// Output is always `target_width x target_height` I420 planar data.
+    /// The kernel computes the scale factor from `in_width / target_width`.
     /// Returns `(out_width, out_height, i420_byte_size)`.
     pub fn convert(
         &mut self,
@@ -164,8 +184,8 @@ impl I420Converter {
         in_width: u32,
         in_height: u32,
     ) -> Result<(u32, u32, usize), String> {
-        let out_w = in_width / 2;
-        let out_h = in_height / 2;
+        let out_w = self.target_width;
+        let out_h = self.target_height;
         let i420_size = Self::i420_size_for(out_w, out_h);
 
         if i420_size > self.i420_buf.len() {
@@ -235,7 +255,7 @@ impl I420Converter {
         Ok(())
     }
 
-    /// Returns the output dimensions of the most recent conversion.
+    /// Returns the target output dimensions.
     #[allow(dead_code)]
     pub fn output_dimensions(&self) -> (u32, u32) {
         (self.out_width, self.out_height)

@@ -2983,8 +2983,11 @@ name = "polaris-web"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "cudarc",
+ "dirs",
  "env_logger",
+ "image",
  "log",
  "openh264",
  "polaris-core",

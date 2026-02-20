@@ -2,12 +2,16 @@
 //
 // Runs the frame processing loop on a background thread: drains the latest
 // frame from the camera backend, processes it through the CUDA pipeline (if
-// available), converts to I420 with 2x downscale, and sends the I420 data
-// to the WebRTC thread via an mpsc channel for H264 encoding.
+// available), converts to I420 at a fixed target resolution (1224x1024),
+// and sends the I420 data to the WebRTC thread via an mpsc channel for H264
+// encoding.  The I420 converter handles both 1:1 pass-through (modes 0-7,
+// 1224x1024 RGBA input) and 2x downscale (quad mode, 2448x2048 RGBA input).
 
-use std::sync::atomic::AtomicU8;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use log::{debug, info};
@@ -15,6 +19,7 @@ use log::{debug, info};
 use log::warn;
 
 use polaris_core::backend::CameraBackend;
+use polaris_core::frame::Frame;
 
 #[cfg(feature = "cuda")]
 use polaris_cuda::{CudaProcessor, GpuViewMode};
@@ -23,6 +28,11 @@ use polaris_cuda::{CudaProcessor, GpuViewMode};
 use crate::encode_i420::I420Converter;
 
 use crate::webrtc::{I420Frame, WebRtcState};
+
+/// Fixed I420 output resolution — matches modes 0-7 RGBA output (1224x1024).
+/// Quad mode (2448x2048 RGBA) is downscaled 2x to match.
+const I420_TARGET_WIDTH: u32 = 1224;
+const I420_TARGET_HEIGHT: u32 = 1024;
 
 /// Current status of the streaming pipeline.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +46,12 @@ pub struct StreamStatus {
     pub frame_count: u64,
 }
 
+/// Message sent to the recording thread.
+pub enum RecordingMessage {
+    Frame(Frame),
+    Stop,
+}
+
 /// Shared pipeline state, accessible from HTTP handlers and the main
 /// pipeline thread.
 pub struct PipelineState {
@@ -45,23 +61,41 @@ pub struct PipelineState {
     pub status: Arc<tokio::sync::RwLock<StreamStatus>>,
     /// WebRTC session state.
     pub webrtc: Arc<WebRtcState>,
+    /// Shared camera backend for parameter control from HTTP handlers.
+    pub backend: Arc<Mutex<Box<dyn CameraBackend>>>,
+    /// Set to true to trigger a single-frame capture.
+    pub capture_requested: AtomicBool,
+    /// Set to true when recording is active.
+    pub recording: AtomicBool,
+    /// Sender for recording messages (set when recording starts).
+    pub recording_tx: Mutex<Option<mpsc::Sender<RecordingMessage>>>,
+    /// Path of the last completed capture.
+    pub last_capture_path: Mutex<Option<String>>,
+    /// Path and frame count of the last completed recording.
+    pub last_recording_info: Mutex<Option<(String, u64)>>,
 }
 
 impl PipelineState {
-    /// Create a new PipelineState with default values.
-    pub fn new() -> Self {
+    /// Create a new PipelineState with the given backend.
+    pub fn new(backend: Box<dyn CameraBackend>) -> Self {
         Self {
             view_mode: Arc::new(AtomicU8::new(0)),
             status: Arc::new(tokio::sync::RwLock::new(StreamStatus::default())),
             webrtc: Arc::new(WebRtcState::new()),
+            backend: Arc::new(Mutex::new(backend)),
+            capture_requested: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
+            recording_tx: Mutex::new(None),
+            last_capture_path: Mutex::new(None),
+            last_recording_info: Mutex::new(None),
         }
     }
 }
 
 /// Drain all pending frames from the receiver, returning only the latest.
 fn drain_to_latest(
-    rx: &std::sync::mpsc::Receiver<polaris_core::frame::Frame>,
-) -> Option<polaris_core::frame::Frame> {
+    rx: &std::sync::mpsc::Receiver<Frame>,
+) -> Option<Frame> {
     let mut latest = None;
     loop {
         match rx.try_recv() {
@@ -82,19 +116,31 @@ fn drain_to_latest(
 /// Start the camera pipeline: connect to camera, begin streaming, and spawn
 /// the background processing thread.
 pub fn start_pipeline(
-    mut backend: Box<dyn CameraBackend>,
     camera_id: &str,
     state: Arc<PipelineState>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
-    backend
-        .connect(camera_id)
-        .map_err(|e| format!("Failed to connect to camera {camera_id}: {e}"))?;
+    {
+        let mut backend = state.backend.lock().unwrap();
+        backend
+            .connect(camera_id)
+            .map_err(|e| format!("Failed to connect to camera {camera_id}: {e}"))?;
 
-    info!("Connected to camera {camera_id}");
+        info!("Connected to camera {camera_id}");
 
-    let frame_rx = backend
-        .start_streaming()
-        .map_err(|e| format!("Failed to start streaming: {e}"))?;
+        // Use PolarizedMono8 for polarization view modes on polarization cameras
+        if let Err(e) = backend.set_pixel_format(polaris_core::pixel_format::PixelFormat::PolarizedMono8) {
+            info!("Could not set PolarizedMono8: {e} (using current format)");
+        } else {
+            info!("Set pixel format to PolarizedMono8");
+        }
+    }
+
+    let frame_rx = {
+        let mut backend = state.backend.lock().unwrap();
+        backend
+            .start_streaming()
+            .map_err(|e| format!("Failed to start streaming: {e}"))?
+    };
 
     info!("Camera streaming started");
 
@@ -102,7 +148,6 @@ pub fn start_pipeline(
         .name("pipeline".into())
         .spawn(move || {
             pipeline_thread(frame_rx, state);
-            let _ = backend;
         })
         .map_err(|e| format!("Failed to spawn pipeline thread: {e}"))?;
 
@@ -111,7 +156,7 @@ pub fn start_pipeline(
 
 /// Main pipeline loop running on a dedicated thread.
 fn pipeline_thread(
-    frame_rx: std::sync::mpsc::Receiver<polaris_core::frame::Frame>,
+    frame_rx: std::sync::mpsc::Receiver<Frame>,
     state: Arc<PipelineState>,
 ) {
     info!("Pipeline thread started");
@@ -129,14 +174,17 @@ fn pipeline_thread(
         }
     };
 
-    // Initialize I420 converter using the same CUDA context as the processor
+    // Initialize I420 converter with fixed target resolution (1224x1024)
     #[cfg(feature = "cuda")]
     let mut i420_converter: Option<I420Converter> = if let Some(ref proc) = cuda_processor {
         let ctx = proc.cuda_context();
         let stream = proc.cuda_stream();
-        match I420Converter::new(ctx, stream, 2448, 2048) {
+        match I420Converter::new(ctx, stream, I420_TARGET_WIDTH, I420_TARGET_HEIGHT) {
             Ok(conv) => {
-                info!("I420 converter initialized (shared CUDA context)");
+                info!(
+                    "I420 converter initialized (target {}x{}, shared CUDA context)",
+                    I420_TARGET_WIDTH, I420_TARGET_HEIGHT
+                );
                 Some(conv)
             }
             Err(e) => {
@@ -167,6 +215,20 @@ fn pipeline_thread(
             None => continue,
         };
 
+        // Handle capture request
+        if state.capture_requested.swap(false, Ordering::Relaxed) {
+            save_capture_async(&frame, &state);
+        }
+
+        // Handle recording
+        if state.recording.load(Ordering::Relaxed) {
+            if let Ok(tx) = state.recording_tx.lock() {
+                if let Some(ref sender) = *tx {
+                    let _ = sender.send(RecordingMessage::Frame(frame.clone()));
+                }
+            }
+        }
+
         #[allow(unused_mut)]
         let mut gpu_ms: f64 = 0.0;
         let mut out_width = frame.width;
@@ -187,7 +249,7 @@ fn pipeline_thread(
                     out_width = result.width;
                     out_height = result.height;
 
-                    // Convert RGBA → I420 with 2x downscale on GPU, then DtoH copy
+                    // Convert RGBA → I420 at fixed target resolution, then DtoH copy
                     if session_active {
                         if let Some(ref mut conv) = i420_converter {
                             let output_slice = proc.output_front_slice();
@@ -229,7 +291,7 @@ fn pipeline_thread(
         let cuda_ok = false;
 
         if !cuda_ok && session_active {
-            // CPU fallback: grayscale → RGBA → I420 with 2x downscale
+            // CPU fallback: grayscale → RGBA → I420 at target resolution
             let bpp = frame.pixel_format.bytes_per_pixel();
             let pixel_count = (frame.width * frame.height) as usize;
             rgba_buf.resize(pixel_count * 4, 255u8);
@@ -247,10 +309,15 @@ fn pipeline_thread(
                 rgba_buf[i * 4 + 3] = 255;
             }
 
-            let i420_data =
-                rgba_to_i420_cpu_downscale(&rgba_buf, frame.width as usize, frame.height as usize);
-            out_width = frame.width / 2;
-            out_height = frame.height / 2;
+            let i420_data = rgba_to_i420_cpu(
+                &rgba_buf,
+                frame.width as usize,
+                frame.height as usize,
+                I420_TARGET_WIDTH as usize,
+                I420_TARGET_HEIGHT as usize,
+            );
+            out_width = I420_TARGET_WIDTH;
+            out_height = I420_TARGET_HEIGHT;
 
             let i420_frame = I420Frame {
                 data: i420_data,
@@ -296,38 +363,49 @@ fn pipeline_thread(
     }
 }
 
-/// CPU fallback: convert RGBA8 to I420 with 2x downscale.
-/// Output dimensions are `width/2 x height/2`.
-fn rgba_to_i420_cpu_downscale(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let ow = width / 2;
-    let oh = height / 2;
+/// CPU fallback: convert RGBA8 to I420 at a target resolution.
+/// Computes scale factor from input/output ratio (1 or 2).
+fn rgba_to_i420_cpu(
+    rgba: &[u8],
+    in_width: usize,
+    in_height: usize,
+    out_width: usize,
+    out_height: usize,
+) -> Vec<u8> {
+    let ow = out_width;
+    let oh = out_height;
+    let scale = in_width / ow;
     let mut i420 = vec![0u8; ow * oh * 3 / 2];
     let cw = ow / 2;
 
-    // Y plane: average 2x2 input blocks
     for oy in 0..oh {
         for ox in 0..ow {
-            let mut r = 0u32;
-            let mut g = 0u32;
-            let mut b = 0u32;
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let sx = (ox * 2 + dx).min(width - 1);
-                    let sy = (oy * 2 + dy).min(height - 1);
-                    let idx = (sy * width + sx) * 4;
-                    r += rgba[idx] as u32;
-                    g += rgba[idx + 1] as u32;
-                    b += rgba[idx + 2] as u32;
+            let (r, g, b) = if scale <= 1 {
+                // 1:1 mapping
+                let idx = (oy * in_width + ox) * 4;
+                (rgba[idx] as u32, rgba[idx + 1] as u32, rgba[idx + 2] as u32)
+            } else {
+                // NxN box-average
+                let mut ra = 0u32;
+                let mut ga = 0u32;
+                let mut ba = 0u32;
+                let count = (scale * scale) as u32;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let sx = (ox * scale + dx).min(in_width - 1);
+                        let sy = (oy * scale + dy).min(in_height - 1);
+                        let idx = (sy * in_width + sx) * 4;
+                        ra += rgba[idx] as u32;
+                        ga += rgba[idx + 1] as u32;
+                        ba += rgba[idx + 2] as u32;
+                    }
                 }
-            }
-            r >>= 2;
-            g >>= 2;
-            b >>= 2;
+                (ra / count, ga / count, ba / count)
+            };
 
             let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
             i420[oy * ow + ox] = y.clamp(16, 235) as u8;
 
-            // U and V at half chroma resolution
             if ox % 2 == 0 && oy % 2 == 0 {
                 let cx = ox / 2;
                 let cy = oy / 2;
@@ -346,4 +424,132 @@ fn rgba_to_i420_cpu_downscale(rgba: &[u8], width: usize, height: usize) -> Vec<u
     }
 
     i420
+}
+
+// ---------------------------------------------------------------------------
+// Capture & Recording
+// ---------------------------------------------------------------------------
+
+/// Returns ~/polaris-captures/, creating it if needed.
+fn capture_dir() -> PathBuf {
+    let dir = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("polaris-captures");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Timestamp string for filenames: YYYYMMDD_HHMMSS_fff
+fn timestamp_string() -> String {
+    chrono::Local::now().format("%Y%m%d_%H%M%S_%3f").to_string()
+}
+
+/// Save a raw frame as TIFF on a background thread. Stores the path in state.
+fn save_capture_async(frame: &Frame, state: &Arc<PipelineState>) {
+    let dir = capture_dir();
+    let ts = timestamp_string();
+    let frame = frame.clone();
+    let state = Arc::clone(state);
+
+    std::thread::Builder::new()
+        .name("capture-io".into())
+        .spawn(move || {
+            let tiff_path = dir.join(format!("capture_{ts}_raw.tiff"));
+            match save_raw_tiff(&tiff_path, &frame) {
+                Ok(()) => {
+                    let path_str = tiff_path.display().to_string();
+                    info!("Saved capture: {path_str}");
+                    *state.last_capture_path.lock().unwrap() = Some(path_str);
+                }
+                Err(e) => {
+                    log::error!("Failed to save capture: {e}");
+                }
+            }
+        })
+        .ok();
+}
+
+fn save_raw_tiff(path: &PathBuf, frame: &Frame) -> Result<(), Box<dyn std::error::Error>> {
+    let bpp = frame.pixel_format.bytes_per_pixel();
+    let f = std::fs::File::create(path)?;
+    let enc = image::codecs::tiff::TiffEncoder::new(f);
+    let color = match bpp {
+        1 => image::ExtendedColorType::L8,
+        2 => image::ExtendedColorType::L16,
+        3 => image::ExtendedColorType::Rgb8,
+        _ => image::ExtendedColorType::L8,
+    };
+    enc.encode(&frame.data, frame.width, frame.height, color)?;
+    Ok(())
+}
+
+/// Binary recording file header.
+const RECORDING_MAGIC: &[u8; 12] = b"POLARIS_RAW\0";
+const RECORDING_HEADER_SIZE: u64 = 12 + 4 + 4 + 4 + 4 + 4 + 8; // 40 bytes
+
+/// Start a recording thread. Returns (sender, file_path).
+pub fn start_recording(
+    width: u32,
+    height: u32,
+    pixel_format: polaris_core::pixel_format::PixelFormat,
+) -> (mpsc::Sender<RecordingMessage>, String) {
+    let (tx, rx) = mpsc::channel::<RecordingMessage>();
+    let bpp = pixel_format.bytes_per_pixel() as u32;
+    let dir = capture_dir();
+    let ts = timestamp_string();
+    let path = dir.join(format!("recording_{ts}.polraw"));
+    let path_str = path.display().to_string();
+
+    std::thread::Builder::new()
+        .name("recorder".into())
+        .spawn(move || {
+            let file = match std::fs::File::create(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    log::error!("Failed to create recording file: {e}");
+                    return;
+                }
+            };
+            let mut writer = BufWriter::with_capacity(8 * 1024 * 1024, file);
+
+            // Write header with frame_count = 0 (patched on stop)
+            let _ = writer.write_all(RECORDING_MAGIC);
+            let _ = writer.write_all(&1u32.to_le_bytes()); // version
+            let _ = writer.write_all(&width.to_le_bytes());
+            let _ = writer.write_all(&height.to_le_bytes());
+            let _ = writer.write_all(&(pixel_format.bytes_per_pixel() as u32).to_le_bytes());
+            let _ = writer.write_all(&bpp.to_le_bytes());
+            let _ = writer.write_all(&0u64.to_le_bytes()); // frame_count placeholder
+
+            let mut frame_count: u64 = 0;
+            info!("Recording started: {}", path.display());
+
+            for msg in rx {
+                match msg {
+                    RecordingMessage::Frame(frame) => {
+                        let _ = writer.write_all(&frame.timestamp_ns.to_le_bytes());
+                        let _ = writer.write_all(&frame.frame_id.to_le_bytes());
+                        let _ = writer.write_all(&frame.data);
+                        frame_count += 1;
+                    }
+                    RecordingMessage::Stop => break,
+                }
+            }
+
+            // Flush and patch frame_count in header
+            if let Err(e) = writer.flush() {
+                log::error!("Failed to flush recording: {e}");
+            }
+            let inner = writer.into_inner().ok();
+            if let Some(mut file) = inner {
+                let fc_offset = RECORDING_HEADER_SIZE - 8;
+                if file.seek(SeekFrom::Start(fc_offset)).is_ok() {
+                    let _ = file.write_all(&frame_count.to_le_bytes());
+                }
+            }
+            info!("Recording stopped: {frame_count} frames -> {}", path.display());
+        })
+        .expect("failed to spawn recording thread");
+
+    (tx, path_str)
 }

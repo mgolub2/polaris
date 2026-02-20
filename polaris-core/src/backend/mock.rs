@@ -32,6 +32,7 @@ pub struct MockBackend {
     width: u32,
     height: u32,
     test_pattern: TestPattern,
+    auto_exposure: bool,
 }
 
 impl MockBackend {
@@ -48,6 +49,7 @@ impl MockBackend {
             width: 2448,
             height: 2048,
             test_pattern: TestPattern::PolarizationSimulation,
+            auto_exposure: false,
         }
     }
 
@@ -188,6 +190,21 @@ impl CameraBackend for MockBackend {
         Ok(())
     }
 
+    fn set_auto_exposure(&mut self, enabled: bool) -> Result<()> {
+        if !self.connected {
+            return Err(PolarisError::NotConnected);
+        }
+        self.auto_exposure = enabled;
+        Ok(())
+    }
+
+    fn auto_exposure(&self) -> Result<bool> {
+        if !self.connected {
+            return Err(PolarisError::NotConnected);
+        }
+        Ok(self.auto_exposure)
+    }
+
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<()> {
         if !self.connected {
             return Err(PolarisError::NotConnected);
@@ -197,7 +214,8 @@ impl CameraBackend for MockBackend {
                 "cannot change resolution while streaming".into(),
             ));
         }
-        self.set_resolution(width, height);
+        self.width = width;
+        self.height = height;
         Ok(())
     }
 

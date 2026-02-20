@@ -52,6 +52,8 @@ pub trait CameraBackend: Send {
     fn set_frame_rate(&mut self, fps: f64) -> Result<()>;
     fn set_pixel_format(&mut self, format: PixelFormat) -> Result<()>;
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<()>;
+    fn set_auto_exposure(&mut self, enabled: bool) -> Result<()>;
+    fn auto_exposure(&self) -> Result<bool>;
     fn start_streaming(&mut self) -> Result<std::sync::mpsc::Receiver<Frame>>;
     fn stop_streaming(&mut self) -> Result<()>;
     fn is_streaming(&self) -> bool;

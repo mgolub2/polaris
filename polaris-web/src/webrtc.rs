@@ -52,7 +52,11 @@ impl WebRtcState {
 /// Tears down any existing session before creating a new one (single session
 /// at a time). Binds a fresh UDP socket, creates the str0m Rtc with ICE Lite,
 /// and spawns the WebRTC event loop thread.
-pub fn handle_offer(offer_sdp: &str, state: &Arc<WebRtcState>) -> Result<String, String> {
+pub fn handle_offer(
+    offer_sdp: &str,
+    state: &Arc<WebRtcState>,
+    server_ip: std::net::IpAddr,
+) -> Result<String, String> {
     // Tear down any existing session
     if state.session_active.swap(false, Ordering::SeqCst) {
         info!("Tearing down existing WebRTC session");
@@ -74,14 +78,17 @@ pub fn handle_offer(offer_sdp: &str, state: &Arc<WebRtcState>) -> Result<String,
     // Bind UDP socket on an ephemeral port
     let socket =
         UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Failed to bind UDP socket: {e}"))?;
-    let local_addr = socket
+    let local_port = socket
         .local_addr()
-        .map_err(|e| format!("Failed to get local addr: {e}"))?;
+        .map_err(|e| format!("Failed to get local addr: {e}"))?
+        .port();
 
-    info!("WebRTC UDP bound to {local_addr}");
+    // Use the actual server IP (from the HTTP Host header) for the ICE candidate
+    let candidate_addr = std::net::SocketAddr::new(server_ip, local_port);
+    info!("WebRTC UDP bound to 0.0.0.0:{local_port}, candidate {candidate_addr}");
 
     // Add local ICE candidate
-    let candidate = Candidate::host(local_addr, "udp")
+    let candidate = Candidate::host(candidate_addr, "udp")
         .map_err(|e| format!("Failed to create candidate: {e}"))?;
     rtc.add_local_candidate(candidate);
 
@@ -109,7 +116,7 @@ pub fn handle_offer(offer_sdp: &str, state: &Arc<WebRtcState>) -> Result<String,
     std::thread::Builder::new()
         .name("webrtc".into())
         .spawn(move || {
-            webrtc_thread(rtc, socket, rx, state_clone);
+            webrtc_thread(rtc, socket, rx, state_clone, candidate_addr);
         })
         .map_err(|e| format!("Failed to spawn WebRTC thread: {e}"))?;
 
@@ -126,6 +133,7 @@ fn webrtc_thread(
     socket: UdpSocket,
     frame_rx: mpsc::Receiver<I420Frame>,
     state: Arc<WebRtcState>,
+    local_candidate_addr: std::net::SocketAddr,
 ) {
     info!("WebRTC thread started");
 
@@ -133,13 +141,6 @@ fn webrtc_thread(
     let mut video_mid: Option<Mid> = None;
     let mut encoder: Option<H264Encoder> = None;
     let mut frame_count: u64 = 0;
-    let local_addr = match socket.local_addr() {
-        Ok(a) => a,
-        Err(e) => {
-            error!("WebRTC thread: can't get local addr: {e}");
-            return;
-        }
-    };
 
     loop {
         // Check if session should end
@@ -176,7 +177,7 @@ fn webrtc_thread(
                     Receive {
                         proto: Protocol::Udp,
                         source,
-                        destination: local_addr,
+                        destination: local_candidate_addr,
                         contents,
                     },
                 ),
