@@ -1,4 +1,5 @@
 pub mod polraw;
+pub mod render;
 
 use wasm_bindgen::prelude::*;
 
