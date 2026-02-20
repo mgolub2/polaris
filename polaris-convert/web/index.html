@@ -1,0 +1,1227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>POLARIS CONVERT</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+    --accent: #64B4FF;
+    --accent-dim: rgba(100, 180, 255, 0.15);
+    --accent-mid: rgba(100, 180, 255, 0.35);
+    --surface: rgba(255, 255, 255, 0.04);
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --text-dim: #888888;
+    --text-mid: #aaaaaa;
+    --font: 'JetBrains Mono', 'Fira Code', 'SF Mono', 'Menlo', 'Consolas', monospace;
+    --safe-b: env(safe-area-inset-bottom, 0px);
+}
+
+html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #000;
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12px;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* ---- Top Bar ---- */
+#topbar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 40px;
+    background: rgba(0, 0, 0, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 12px;
+    z-index: 20;
+    border-bottom: 1px solid var(--border);
+}
+
+.logo {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 4px;
+    color: var(--text);
+    flex-shrink: 0;
+}
+
+.filename {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--text-mid);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+}
+
+.close-btn {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-dim);
+    font-size: 16px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: var(--font);
+}
+
+.close-btn:hover {
+    color: var(--text);
+    border-color: rgba(255, 255, 255, 0.2);
+    background: var(--surface);
+}
+
+.close-btn:active {
+    transform: scale(0.92);
+}
+
+/* ---- Drop Zone ---- */
+#dropzone {
+    position: fixed;
+    top: 40px; left: 0; right: 0; bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+#dropzone.dragover {
+    background: var(--accent-dim);
+}
+
+.drop-border {
+    border: 2px dashed rgba(255, 255, 255, 0.15);
+    border-radius: 16px;
+    padding: 48px 40px;
+    text-align: center;
+    transition: border-color 0.2s ease;
+    max-width: 500px;
+    width: 90%;
+}
+
+#dropzone.dragover .drop-border {
+    border-color: var(--accent);
+}
+
+.drop-icon {
+    font-size: 48px;
+    margin-bottom: 16px;
+    opacity: 0.3;
+}
+
+.drop-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 8px;
+    color: var(--text);
+}
+
+.drop-subtitle {
+    font-size: 11px;
+    color: var(--text-dim);
+    line-height: 1.6;
+}
+
+.drop-formats {
+    margin-top: 16px;
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 1px;
+}
+
+#file-input {
+    display: none;
+}
+
+/* ---- Viewer (hidden until file loaded) ---- */
+#viewer {
+    display: none;
+    position: fixed;
+    top: 40px; left: 0; right: 0; bottom: 0;
+    flex-direction: column;
+}
+
+/* ---- Canvas Viewport ---- */
+#viewport-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    position: relative;
+    overflow: hidden;
+    min-height: 0;
+}
+
+#viewport {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    image-rendering: auto;
+}
+
+/* ---- Progress Overlay (video export) ---- */
+#progress-overlay {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+}
+
+.progress-text {
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 16px;
+    color: var(--text);
+}
+
+.progress-bar-track {
+    width: 260px;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 2px;
+    overflow: hidden;
+}
+
+.progress-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 2px;
+    width: 0%;
+    transition: width 0.1s linear;
+}
+
+.progress-detail {
+    margin-top: 10px;
+    font-size: 10px;
+    color: var(--text-dim);
+}
+
+#cancel-export-btn {
+    margin-top: 16px;
+    height: 32px;
+    padding: 0 16px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-dim);
+    font-family: var(--font);
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+#cancel-export-btn:hover {
+    color: var(--text);
+    border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* ---- Timeline Bar (polraw only) ---- */
+#timeline-bar {
+    display: none;
+    align-items: center;
+    height: 48px;
+    padding: 0 10px;
+    gap: 8px;
+    background: rgba(0, 0, 0, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+.transport-btn {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: none;
+    color: var(--text-mid);
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: all 0.12s ease;
+    font-family: var(--font);
+    flex-shrink: 0;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.transport-btn:hover {
+    color: var(--text);
+    background: var(--surface);
+}
+
+.transport-btn:active {
+    transform: scale(0.92);
+}
+
+.transport-btn.playing {
+    color: var(--accent);
+}
+
+#timeline-slider {
+    flex: 1;
+    min-width: 0;
+}
+
+.frame-info {
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    min-width: 100px;
+    text-align: right;
+}
+
+/* ---- Bottom Controls ---- */
+#bottombar {
+    flex-shrink: 0;
+    background: rgba(0, 0, 0, 0.92);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border);
+    padding-bottom: var(--safe-b);
+}
+
+/* Mode row */
+#mode-row {
+    display: flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 8px;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+#mode-row::-webkit-scrollbar { display: none; }
+
+.mode-btn {
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 12px;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--text-dim);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.12s ease;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    white-space: nowrap;
+}
+
+.mode-btn:active {
+    transform: scale(0.95);
+}
+
+.mode-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-dim);
+}
+
+/* Export row */
+#export-row {
+    display: flex;
+    align-items: center;
+    height: 48px;
+    padding: 0 8px;
+    gap: 8px;
+    border-top: 1px solid var(--border);
+}
+
+.export-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-mid);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+    flex-shrink: 0;
+}
+
+.export-btn:hover {
+    color: var(--text);
+    border-color: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.export-btn:active {
+    transform: scale(0.96);
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.export-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+/* ---- Custom Range Slider ---- */
+input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 32px;
+    background: transparent;
+    cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+    height: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #000;
+    margin-top: -8px;
+    box-shadow: 0 0 0 1px rgba(100, 180, 255, 0.3);
+}
+
+input[type="range"]::-moz-range-track {
+    height: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+    border: none;
+}
+
+input[type="range"]::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #000;
+    box-shadow: 0 0 0 1px rgba(100, 180, 255, 0.3);
+}
+
+/* ---- Loading Spinner ---- */
+.loading-overlay {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0, 0, 0, 0.8);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 5;
+}
+
+.spinner {
+    width: 32px;
+    height: 32px;
+    border: 2px solid rgba(255, 255, 255, 0.1);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+.loading-text {
+    margin-top: 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+}
+
+/* ---- Error Toast ---- */
+#error-toast {
+    position: fixed;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-100px);
+    background: rgba(255, 68, 68, 0.9);
+    color: #fff;
+    padding: 10px 20px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    z-index: 100;
+    transition: transform 0.3s ease;
+    max-width: 90%;
+    text-align: center;
+}
+
+#error-toast.visible {
+    transform: translateX(-50%) translateY(0);
+}
+
+/* ---- Responsive ---- */
+@media (max-width: 480px) {
+    .mode-btn { padding: 0 8px; font-size: 10px; }
+    .export-btn { padding: 0 10px; font-size: 10px; }
+    .frame-info { font-size: 10px; min-width: 80px; }
+}
+</style>
+</head>
+<body>
+
+<!-- Error Toast -->
+<div id="error-toast"></div>
+
+<!-- Top Bar -->
+<div id="topbar">
+    <span class="logo">POLARIS CONVERT</span>
+    <span class="filename" id="filename"></span>
+    <button class="close-btn" id="btn-close" title="Close file">&times;</button>
+</div>
+
+<!-- Drop Zone -->
+<div id="dropzone">
+    <div class="drop-border">
+        <div class="drop-icon">&#9881;</div>
+        <div class="drop-title">Drop .polraw or raw .tiff here</div>
+        <div class="drop-subtitle">or click to browse</div>
+        <div class="drop-formats">SUPPORTED: .polraw .tiff .tif</div>
+    </div>
+    <input type="file" id="file-input" accept=".polraw,.tiff,.tif">
+</div>
+
+<!-- Viewer -->
+<div id="viewer">
+    <!-- Canvas Viewport -->
+    <div id="viewport-wrap">
+        <canvas id="viewport"></canvas>
+
+        <!-- Loading Overlay -->
+        <div class="loading-overlay" id="loading-overlay">
+            <div class="spinner"></div>
+            <div class="loading-text" id="loading-text">Loading file...</div>
+        </div>
+
+        <!-- Video Export Progress -->
+        <div id="progress-overlay">
+            <div class="progress-text" id="progress-text">Exporting video...</div>
+            <div class="progress-bar-track">
+                <div class="progress-bar-fill" id="progress-fill"></div>
+            </div>
+            <div class="progress-detail" id="progress-detail"></div>
+            <button id="cancel-export-btn">Cancel</button>
+        </div>
+    </div>
+
+    <!-- Timeline (polraw only) -->
+    <div id="timeline-bar">
+        <button class="transport-btn" id="btn-prev" title="Previous frame">&#9664;&#9664;</button>
+        <button class="transport-btn" id="btn-play" title="Play / Pause">&#9654;</button>
+        <button class="transport-btn" id="btn-next" title="Next frame">&#9654;&#9654;</button>
+        <input type="range" id="timeline-slider" min="0" max="0" value="0" step="1">
+        <span class="frame-info" id="frame-info">Frame 0 / 0</span>
+    </div>
+
+    <!-- Bottom Controls -->
+    <div id="bottombar">
+        <div id="mode-row">
+            <button class="mode-btn active" data-mode="0">Raw</button>
+            <button class="mode-btn" data-mode="1">S0</button>
+            <button class="mode-btn" data-mode="2">P0</button>
+            <button class="mode-btn" data-mode="3">P45</button>
+            <button class="mode-btn" data-mode="4">P90</button>
+            <button class="mode-btn" data-mode="5">P135</button>
+            <button class="mode-btn" data-mode="6">AoLP</button>
+            <button class="mode-btn" data-mode="7">DoLP</button>
+        </div>
+        <div id="export-row">
+            <button class="export-btn" id="btn-save-png">Save PNG</button>
+            <button class="export-btn" id="btn-save-jpeg">Save JPEG</button>
+            <button class="export-btn" id="btn-export-video" style="display: none;">Export Video</button>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+'use strict';
+
+import init, { PolrawFile, RawCapture } from './pkg/polaris_convert.js';
+
+class PolarisConvert {
+    constructor() {
+        // File state
+        this.polraw = null;       // PolrawFile instance
+        this.capture = null;      // RawCapture instance
+        this.fileName = '';
+        this.isPolraw = false;
+
+        // Frame state
+        this.currentFrame = 0;
+        this.totalFrames = 0;
+        this.currentMode = 0;
+
+        // Playback state
+        this.playing = false;
+        this.playRafId = null;
+        this.frameDurationMs = 48; // default ~21fps
+
+        // Export state
+        this.exporting = false;
+        this.cancelExport = false;
+
+        // Canvas
+        this.canvas = document.getElementById('viewport');
+        this.ctx = this.canvas.getContext('2d');
+
+        // Cache DOM references
+        this.dom = {
+            dropzone: document.getElementById('dropzone'),
+            viewer: document.getElementById('viewer'),
+            fileInput: document.getElementById('file-input'),
+            filename: document.getElementById('filename'),
+            btnClose: document.getElementById('btn-close'),
+            timelineBar: document.getElementById('timeline-bar'),
+            timelineSlider: document.getElementById('timeline-slider'),
+            frameInfo: document.getElementById('frame-info'),
+            btnPrev: document.getElementById('btn-prev'),
+            btnPlay: document.getElementById('btn-play'),
+            btnNext: document.getElementById('btn-next'),
+            btnSavePng: document.getElementById('btn-save-png'),
+            btnSaveJpeg: document.getElementById('btn-save-jpeg'),
+            btnExportVideo: document.getElementById('btn-export-video'),
+            progressOverlay: document.getElementById('progress-overlay'),
+            progressText: document.getElementById('progress-text'),
+            progressFill: document.getElementById('progress-fill'),
+            progressDetail: document.getElementById('progress-detail'),
+            cancelExportBtn: document.getElementById('cancel-export-btn'),
+            loadingOverlay: document.getElementById('loading-overlay'),
+            loadingText: document.getElementById('loading-text'),
+            errorToast: document.getElementById('error-toast'),
+        };
+    }
+
+    async start() {
+        // Initialize WASM
+        await init();
+
+        this.setupDropZone();
+        this.setupModeButtons();
+        this.setupTransportControls();
+        this.setupExportButtons();
+        this.setupCloseButton();
+        this.setupKeyboard();
+    }
+
+    // ---- Drop Zone ----
+
+    setupDropZone() {
+        const dz = this.dom.dropzone;
+        const fi = this.dom.fileInput;
+
+        dz.addEventListener('click', () => fi.click());
+
+        dz.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dz.classList.add('dragover');
+        });
+
+        dz.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dz.classList.remove('dragover');
+        });
+
+        dz.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dz.classList.remove('dragover');
+            if (e.dataTransfer.files.length > 0) {
+                this.loadFile(e.dataTransfer.files[0]);
+            }
+        });
+
+        fi.addEventListener('change', () => {
+            if (fi.files.length > 0) {
+                this.loadFile(fi.files[0]);
+            }
+        });
+
+        // Also handle drag on body for full-window drop
+        document.body.addEventListener('dragover', (e) => {
+            e.preventDefault();
+        });
+
+        document.body.addEventListener('drop', (e) => {
+            e.preventDefault();
+            if (e.dataTransfer.files.length > 0) {
+                this.loadFile(e.dataTransfer.files[0]);
+            }
+        });
+    }
+
+    async loadFile(file) {
+        this.fileName = file.name;
+        const ext = file.name.toLowerCase().split('.').pop();
+
+        if (ext !== 'polraw' && ext !== 'tiff' && ext !== 'tif') {
+            this.showError('Unsupported file type. Use .polraw or .tiff files.');
+            return;
+        }
+
+        // Show viewer, hide drop zone
+        this.dom.dropzone.style.display = 'none';
+        this.dom.viewer.style.display = 'flex';
+        this.dom.filename.textContent = file.name;
+        this.dom.btnClose.style.display = 'flex';
+
+        // Show loading
+        this.showLoading('Reading file...');
+
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            const bytes = new Uint8Array(arrayBuffer);
+
+            if (ext === 'polraw') {
+                this.showLoading('Parsing polraw...');
+                this.polraw = new PolrawFile(bytes);
+                this.capture = null;
+                this.isPolraw = true;
+                this.totalFrames = Number(this.polraw.frame_count());
+                this.currentFrame = 0;
+
+                // Calculate frame rate from timestamps
+                this.computeFrameRate();
+
+                // Show timeline
+                this.dom.timelineBar.style.display = 'flex';
+                this.dom.timelineSlider.max = String(this.totalFrames - 1);
+                this.dom.timelineSlider.value = '0';
+                this.dom.btnExportVideo.style.display = '';
+                this.updateFrameInfo();
+            } else {
+                // TIFF
+                this.showLoading('Parsing TIFF...');
+                this.capture = new RawCapture(bytes);
+                this.polraw = null;
+                this.isPolraw = false;
+                this.totalFrames = 1;
+                this.currentFrame = 0;
+
+                // Hide timeline and video export for single-frame
+                this.dom.timelineBar.style.display = 'none';
+                this.dom.btnExportVideo.style.display = 'none';
+            }
+
+            // Render first frame
+            this.showLoading('Rendering...');
+            this.renderCurrentFrame();
+            this.hideLoading();
+
+        } catch (e) {
+            this.hideLoading();
+            this.showError('Failed to load file: ' + e.message);
+            console.error('Load error:', e);
+            this.closeFile();
+        }
+    }
+
+    computeFrameRate() {
+        if (!this.polraw || this.totalFrames < 2) {
+            this.frameDurationMs = 48;
+            return;
+        }
+
+        // Sample a few timestamp deltas to estimate frame rate
+        const sampleCount = Math.min(10, this.totalFrames - 1);
+        let totalDeltaNs = 0;
+        for (let i = 0; i < sampleCount; i++) {
+            const t0 = this.polraw.frame_timestamp_ns(BigInt(i));
+            const t1 = this.polraw.frame_timestamp_ns(BigInt(i + 1));
+            totalDeltaNs += (t1 - t0);
+        }
+        const avgDeltaNs = totalDeltaNs / sampleCount;
+        this.frameDurationMs = Math.max(16, avgDeltaNs / 1_000_000); // at least ~60fps cap
+    }
+
+    // ---- Rendering ----
+
+    renderCurrentFrame() {
+        let rgba, outW, outH;
+
+        if (this.isPolraw && this.polraw) {
+            const idx = BigInt(this.currentFrame);
+            outW = this.polraw.output_width(this.currentMode);
+            outH = this.polraw.output_height(this.currentMode);
+            rgba = this.polraw.render_frame(idx, this.currentMode);
+        } else if (this.capture) {
+            outW = this.capture.output_width(this.currentMode);
+            outH = this.capture.output_height(this.currentMode);
+            rgba = this.capture.render(this.currentMode);
+        } else {
+            return;
+        }
+
+        this.canvas.width = outW;
+        this.canvas.height = outH;
+        const imageData = new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength), outW, outH);
+        this.ctx.putImageData(imageData, 0, 0);
+    }
+
+    // ---- Mode Buttons ----
+
+    setupModeButtons() {
+        const buttons = document.querySelectorAll('.mode-btn');
+        buttons.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const mode = parseInt(btn.dataset.mode, 10);
+                if (mode === this.currentMode) return;
+
+                buttons.forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                this.currentMode = mode;
+
+                if (this.polraw || this.capture) {
+                    this.renderCurrentFrame();
+                }
+            });
+        });
+    }
+
+    // ---- Transport Controls ----
+
+    setupTransportControls() {
+        this.dom.btnPrev.addEventListener('click', () => this.stepFrame(-1));
+        this.dom.btnNext.addEventListener('click', () => this.stepFrame(1));
+        this.dom.btnPlay.addEventListener('click', () => this.togglePlay());
+
+        this.dom.timelineSlider.addEventListener('input', () => {
+            const wasPlaying = this.playing;
+            if (wasPlaying) this.pausePlayback();
+            this.currentFrame = parseInt(this.dom.timelineSlider.value, 10);
+            this.updateFrameInfo();
+            this.renderCurrentFrame();
+        });
+    }
+
+    stepFrame(delta) {
+        if (!this.isPolraw || this.totalFrames === 0) return;
+        if (this.playing) this.pausePlayback();
+
+        this.currentFrame = Math.max(0, Math.min(this.totalFrames - 1, this.currentFrame + delta));
+        this.dom.timelineSlider.value = String(this.currentFrame);
+        this.updateFrameInfo();
+        this.renderCurrentFrame();
+    }
+
+    togglePlay() {
+        if (this.playing) {
+            this.pausePlayback();
+        } else {
+            this.startPlayback();
+        }
+    }
+
+    startPlayback() {
+        if (!this.isPolraw || this.totalFrames <= 1) return;
+        this.playing = true;
+        this.dom.btnPlay.innerHTML = '&#9646;&#9646;';
+        this.dom.btnPlay.classList.add('playing');
+
+        let lastTime = 0;
+        const tick = (timestamp) => {
+            if (!this.playing) return;
+
+            if (lastTime === 0) {
+                lastTime = timestamp;
+            }
+
+            const elapsed = timestamp - lastTime;
+            if (elapsed >= this.frameDurationMs) {
+                lastTime = timestamp - (elapsed % this.frameDurationMs);
+                this.currentFrame++;
+                if (this.currentFrame >= this.totalFrames) {
+                    this.currentFrame = 0; // loop
+                }
+                this.dom.timelineSlider.value = String(this.currentFrame);
+                this.updateFrameInfo();
+                this.renderCurrentFrame();
+            }
+
+            this.playRafId = requestAnimationFrame(tick);
+        };
+
+        this.playRafId = requestAnimationFrame(tick);
+    }
+
+    pausePlayback() {
+        this.playing = false;
+        this.dom.btnPlay.innerHTML = '&#9654;';
+        this.dom.btnPlay.classList.remove('playing');
+        if (this.playRafId) {
+            cancelAnimationFrame(this.playRafId);
+            this.playRafId = null;
+        }
+    }
+
+    updateFrameInfo() {
+        this.dom.frameInfo.textContent = `Frame ${this.currentFrame + 1} / ${this.totalFrames}`;
+    }
+
+    // ---- Export Buttons ----
+
+    setupExportButtons() {
+        this.dom.btnSavePng.addEventListener('click', () => this.savePng());
+        this.dom.btnSaveJpeg.addEventListener('click', () => this.saveJpeg());
+        this.dom.btnExportVideo.addEventListener('click', () => this.exportVideo());
+        this.dom.cancelExportBtn.addEventListener('click', () => {
+            this.cancelExport = true;
+        });
+    }
+
+    savePng() {
+        if (this.exporting) return;
+        let pngBytes;
+
+        try {
+            if (this.isPolraw && this.polraw) {
+                pngBytes = this.polraw.export_png(BigInt(this.currentFrame), this.currentMode);
+            } else if (this.capture) {
+                pngBytes = this.capture.export_png(this.currentMode);
+            } else {
+                return;
+            }
+
+            const blob = new Blob([pngBytes], { type: 'image/png' });
+            this.triggerDownload(blob, this.makeExportName('png'));
+        } catch (e) {
+            this.showError('PNG export failed: ' + e.message);
+            console.error(e);
+        }
+    }
+
+    saveJpeg() {
+        if (this.exporting) return;
+        let jpegBytes;
+        const quality = 90;
+
+        try {
+            if (this.isPolraw && this.polraw) {
+                jpegBytes = this.polraw.export_jpeg(BigInt(this.currentFrame), this.currentMode, quality);
+            } else if (this.capture) {
+                jpegBytes = this.capture.export_jpeg(this.currentMode, quality);
+            } else {
+                return;
+            }
+
+            const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+            this.triggerDownload(blob, this.makeExportName('jpg'));
+        } catch (e) {
+            this.showError('JPEG export failed: ' + e.message);
+            console.error(e);
+        }
+    }
+
+    makeExportName(ext) {
+        const base = this.fileName.replace(/\.[^.]+$/, '');
+        const modeNames = ['raw', 's0', 'p0', 'p45', 'p90', 'p135', 'aolp', 'dolp'];
+        const modeName = modeNames[this.currentMode] || 'raw';
+        if (this.isPolraw) {
+            return `${base}_frame${this.currentFrame}_${modeName}.${ext}`;
+        }
+        return `${base}_${modeName}.${ext}`;
+    }
+
+    triggerDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+
+    async exportVideo() {
+        if (!this.isPolraw || !this.polraw || this.exporting) return;
+        if (this.playing) this.pausePlayback();
+
+        this.exporting = true;
+        this.cancelExport = false;
+
+        // Show progress overlay
+        this.dom.progressOverlay.style.display = 'flex';
+        this.dom.progressFill.style.width = '0%';
+        this.dom.progressText.textContent = 'Exporting video...';
+        this.dom.progressDetail.textContent = '';
+
+        try {
+            const stream = this.canvas.captureStream(0); // manual frame control
+            const videoTrack = stream.getVideoTracks()[0];
+
+            // Try VP9 first, fall back to VP8
+            let mimeType = 'video/webm; codecs=vp9';
+            if (!MediaRecorder.isTypeSupported(mimeType)) {
+                mimeType = 'video/webm; codecs=vp8';
+            }
+            if (!MediaRecorder.isTypeSupported(mimeType)) {
+                mimeType = 'video/webm';
+            }
+
+            const recorder = new MediaRecorder(stream, { mimeType });
+            const chunks = [];
+            recorder.ondataavailable = (e) => {
+                if (e.data.size > 0) chunks.push(e.data);
+            };
+
+            recorder.start();
+
+            const frameCount = this.totalFrames;
+            // Compute per-frame delay from recorded timestamps
+            const delayMs = Math.max(16, Math.min(100, this.frameDurationMs));
+
+            for (let i = 0; i < frameCount; i++) {
+                if (this.cancelExport) break;
+
+                // Render frame to canvas
+                const idx = BigInt(i);
+                const outW = this.polraw.output_width(this.currentMode);
+                const outH = this.polraw.output_height(this.currentMode);
+                const rgba = this.polraw.render_frame(idx, this.currentMode);
+
+                this.canvas.width = outW;
+                this.canvas.height = outH;
+                const imageData = new ImageData(
+                    new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength),
+                    outW, outH
+                );
+                this.ctx.putImageData(imageData, 0, 0);
+
+                // Signal a new frame to the stream
+                if (videoTrack.requestFrame) {
+                    videoTrack.requestFrame();
+                }
+
+                // Update progress
+                const pct = ((i + 1) / frameCount * 100).toFixed(1);
+                this.dom.progressFill.style.width = pct + '%';
+                this.dom.progressDetail.textContent = `Frame ${i + 1} / ${frameCount}`;
+
+                // Wait to allow MediaRecorder to encode
+                await new Promise(r => setTimeout(r, delayMs));
+            }
+
+            // Stop recording
+            recorder.stop();
+            await new Promise(r => { recorder.onstop = r; });
+
+            if (!this.cancelExport && chunks.length > 0) {
+                const blob = new Blob(chunks, { type: 'video/webm' });
+                const base = this.fileName.replace(/\.[^.]+$/, '');
+                const modeNames = ['raw', 's0', 'p0', 'p45', 'p90', 'p135', 'aolp', 'dolp'];
+                const modeName = modeNames[this.currentMode] || 'raw';
+                this.triggerDownload(blob, `${base}_${modeName}.webm`);
+            }
+
+        } catch (e) {
+            this.showError('Video export failed: ' + e.message);
+            console.error(e);
+        }
+
+        // Clean up
+        this.dom.progressOverlay.style.display = 'none';
+        this.exporting = false;
+        this.cancelExport = false;
+
+        // Re-render current frame (canvas may have been changed during export)
+        this.renderCurrentFrame();
+    }
+
+    // ---- Close File ----
+
+    setupCloseButton() {
+        this.dom.btnClose.addEventListener('click', () => this.closeFile());
+    }
+
+    closeFile() {
+        // Stop playback
+        if (this.playing) this.pausePlayback();
+
+        // Free WASM resources
+        if (this.polraw) {
+            this.polraw.free();
+            this.polraw = null;
+        }
+        if (this.capture) {
+            this.capture.free();
+            this.capture = null;
+        }
+
+        // Reset state
+        this.isPolraw = false;
+        this.currentFrame = 0;
+        this.totalFrames = 0;
+        this.currentMode = 0;
+        this.fileName = '';
+
+        // Reset mode buttons
+        document.querySelectorAll('.mode-btn').forEach((btn, i) => {
+            btn.classList.toggle('active', i === 0);
+        });
+
+        // Reset UI
+        this.dom.filename.textContent = '';
+        this.dom.btnClose.style.display = 'none';
+        this.dom.viewer.style.display = 'none';
+        this.dom.dropzone.style.display = '';
+        this.dom.timelineBar.style.display = 'none';
+        this.dom.btnExportVideo.style.display = 'none';
+        this.dom.fileInput.value = '';
+
+        // Clear canvas
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+
+    // ---- Keyboard Shortcuts ----
+
+    setupKeyboard() {
+        document.addEventListener('keydown', (e) => {
+            if (!this.polraw && !this.capture) return;
+            if (this.exporting) return;
+
+            switch (e.key) {
+                case ' ':
+                    e.preventDefault();
+                    if (this.isPolraw) this.togglePlay();
+                    break;
+                case 'ArrowLeft':
+                    e.preventDefault();
+                    this.stepFrame(-1);
+                    break;
+                case 'ArrowRight':
+                    e.preventDefault();
+                    this.stepFrame(1);
+                    break;
+                case 'Home':
+                    e.preventDefault();
+                    if (this.isPolraw) {
+                        if (this.playing) this.pausePlayback();
+                        this.currentFrame = 0;
+                        this.dom.timelineSlider.value = '0';
+                        this.updateFrameInfo();
+                        this.renderCurrentFrame();
+                    }
+                    break;
+                case 'End':
+                    e.preventDefault();
+                    if (this.isPolraw) {
+                        if (this.playing) this.pausePlayback();
+                        this.currentFrame = this.totalFrames - 1;
+                        this.dom.timelineSlider.value = String(this.currentFrame);
+                        this.updateFrameInfo();
+                        this.renderCurrentFrame();
+                    }
+                    break;
+                case 'Escape':
+                    if (this.exporting) {
+                        this.cancelExport = true;
+                    } else {
+                        this.closeFile();
+                    }
+                    break;
+            }
+
+            // Number keys 1-8 for mode switching
+            const num = parseInt(e.key, 10);
+            if (num >= 1 && num <= 8) {
+                const modeIndex = num - 1;
+                const buttons = document.querySelectorAll('.mode-btn');
+                if (modeIndex < buttons.length) {
+                    buttons.forEach(b => b.classList.remove('active'));
+                    buttons[modeIndex].classList.add('active');
+                    this.currentMode = modeIndex;
+                    this.renderCurrentFrame();
+                }
+            }
+        });
+    }
+
+    // ---- UI Helpers ----
+
+    showLoading(text) {
+        this.dom.loadingText.textContent = text || 'Loading...';
+        this.dom.loadingOverlay.style.display = 'flex';
+    }
+
+    hideLoading() {
+        this.dom.loadingOverlay.style.display = 'none';
+    }
+
+    showError(msg) {
+        const toast = this.dom.errorToast;
+        toast.textContent = msg;
+        toast.classList.add('visible');
+        setTimeout(() => toast.classList.remove('visible'), 4000);
+    }
+}
+
+// Boot
+const app = new PolarisConvert();
+app.start().catch(e => {
+    console.error('Failed to initialize WASM:', e);
+    document.body.innerHTML = '<div style="color:#f44;padding:40px;font-family:monospace;">Failed to initialize WASM module. Make sure to run build.sh first and serve from the web/ directory.</div>';
+});
+</script>
+</body>
+</html>
